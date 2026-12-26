@@ -1,0 +1,6 @@
+/personal/
+*.backup.json
+studyplan-backup-*.json
+/content/packs/private-*
+.DS_Store
+node_modules/

@@ -1,0 +1,672 @@
+import { resolveTrackLabel } from '../../content/loader.js';
+import {
+  formatDurationJa,
+  formatLocalISO,
+  formatSessionDurationJa,
+  formatTimeHHMM,
+  getDayKey,
+  parseDayKey,
+} from '../../domain/daykey.js';
+import { createId } from '../../domain/id.js';
+import { generateDailyMarkdown } from '../../domain/markdown.js';
+import {
+  computeMonthlyStudyDays,
+  computeStreak,
+  computeWeeklySummary,
+} from '../../domain/streak.js';
+import {
+  computeTodayTotals,
+  getSessionDurationMin,
+  getSessionEffectiveMs,
+} from '../../domain/today.js';
+import { t } from '../../i18n/ja.js';
+import { createIcon, createTrackShape } from '../icon.js';
+import { attachLongPress } from '../press.js';
+import { createChip, createChipGroup } from '../components/chip.js';
+import { createHeatmap } from '../components/heatmap.js';
+import { createSegmented } from '../components/segmented.js';
+import { openAlertDialog, openSheet } from '../components/sheet.js';
+import { showToast } from '../components/toast.js';
+
+async function copyTextToClipboard(text) {
+  if (globalThis.navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback
+    }
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function getLatestTrackId(sessions = []) {
+  const valid = sessions
+    .filter((s) => s && !s.deletedAt && s.trackId)
+    .slice()
+    .sort((a, b) => {
+      const ta = new Date(a.endedAt || a.createdAt || 0).getTime();
+      const tb = new Date(b.endedAt || b.createdAt || 0).getTime();
+      return tb - ta;
+    });
+  return valid[0]?.trackId || 'exam';
+}
+
+function resolveSessionDisplayTitle(session, { tasks = [], pack = null, settings = {} }) {
+  const ref = session?.ref;
+  if (ref?.type === 'unit') {
+    const unit = pack?.units?.find((u) => u.id === ref.id);
+    if (unit?.title) return unit.title;
+  }
+  if (ref?.type === 'task') {
+    const task = tasks.find((tk) => tk && tk.id === ref.id);
+    if (task?.title) return task.title;
+  }
+  if (ref?.type === 'minline') {
+    return settings?.minLine?.label || pack?.defaultMinLine?.label || t('defaults.minLineLabel');
+  }
+  if (ref?.title) return ref.title;
+  return resolveTrackLabel(session.trackId, settings, pack);
+}
+
+/**
+ * Open retroactive manual log sheet (Design 1-6, 2-E).
+ * Defaults: track = same as latest session, minutes = 30, date = todayKey.
+ */
+export function openManualSessionSheet({ store, pack, settings, sessions, todayKey, onSaved }) {
+  let trackId = getLatestTrackId(sessions);
+  let minutes = 30;
+  let dayKeyVal = todayKey;
+
+  const trackOptions = [
+    { value: 'exam', label: resolveTrackLabel('exam', settings, pack) },
+    { value: 'research', label: resolveTrackLabel('research', settings, pack) },
+    { value: 'assignment', label: resolveTrackLabel('assignment', settings, pack) },
+  ];
+
+  openSheet({
+    title: t('record.manualTitle'),
+    content: ({ close }) => {
+      const form = document.createElement('form');
+      form.className = 'sheet-actions-col';
+      form.style.gap = '16px';
+      form.noValidate = true;
+
+      // Track segmented control
+      const trackField = document.createElement('div');
+      trackField.className = 'field';
+      const trackLbl = document.createElement('span');
+      trackLbl.className = 'field-label';
+      trackLbl.textContent = t('record.fieldTrack');
+      const seg = createSegmented({
+        ariaLabel: t('record.fieldTrack'),
+        value: trackId,
+        options: trackOptions,
+        onChange: (v) => {
+          trackId = v;
+        },
+      });
+      trackField.append(trackLbl, seg.el);
+      form.appendChild(trackField);
+
+      // Duration chips (15 / 30 / 45 / 60) + custom input
+      const durField = document.createElement('div');
+      durField.className = 'field';
+      const durLbl = document.createElement('label');
+      durLbl.className = 'field-label';
+      durLbl.htmlFor = 'manual-minutes';
+      durLbl.textContent = t('record.fieldDuration');
+
+      const minInput = document.createElement('input');
+      minInput.id = 'manual-minutes';
+      minInput.type = 'number';
+      minInput.inputMode = 'numeric';
+      minInput.min = '1';
+      minInput.max = '720';
+      minInput.className = 'text-input tabular';
+      minInput.value = String(minutes);
+
+      const presets = [15, 30, 45, 60];
+      const chipBtns = new Map();
+      function syncChips() {
+        for (const [m, btn] of chipBtns.entries()) {
+          const on = minutes === m;
+          btn.classList.toggle('is-selected', on);
+          btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        }
+      }
+
+      const chips = createChipGroup(
+        presets.map((m) => {
+          const btn = createChip({
+            label: t('time.minutes', { m }),
+            selected: m === minutes,
+            onClick: () => {
+              minutes = m;
+              minInput.value = String(m);
+              syncChips();
+            },
+          });
+          chipBtns.set(m, btn);
+          return btn;
+        })
+      );
+
+      minInput.addEventListener('input', () => {
+        const parsed = parseInt(minInput.value, 10);
+        minutes = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+        syncChips();
+      });
+
+      durField.append(durLbl, chips, minInput);
+      form.appendChild(durField);
+
+      // Date input (default todayKey)
+      const dateField = document.createElement('div');
+      dateField.className = 'field';
+      const dateLbl = document.createElement('label');
+      dateLbl.className = 'field-label';
+      dateLbl.htmlFor = 'manual-date';
+      dateLbl.textContent = t('record.fieldDate');
+      const dateInput = document.createElement('input');
+      dateInput.id = 'manual-date';
+      dateInput.type = 'date';
+      dateInput.className = 'text-input';
+      dateInput.value = dayKeyVal;
+      dateInput.addEventListener('change', () => {
+        dayKeyVal = dateInput.value || todayKey;
+      });
+      dateField.append(dateLbl, dateInput);
+      form.appendChild(dateField);
+
+      // Optional next step
+      const nextField = document.createElement('div');
+      nextField.className = 'field';
+      const nextLbl = document.createElement('label');
+      nextLbl.className = 'field-label';
+      nextLbl.htmlFor = 'manual-next';
+      nextLbl.textContent = t('record.fieldNextStep');
+      const nextInput = document.createElement('input');
+      nextInput.id = 'manual-next';
+      nextInput.type = 'text';
+      nextInput.className = 'text-input';
+      nextInput.placeholder = t('session.reflectNextStepPlaceholder');
+      nextField.append(nextLbl, nextInput);
+      form.appendChild(nextField);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'btn btn-primary btn-lg pressable';
+      submitBtn.textContent = t('record.saveSession');
+      form.appendChild(submitBtn);
+
+      let saving = false;
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (saving) return;
+        const mins = Math.max(1, Math.floor(parseInt(minInput.value, 10) || 0));
+        saving = true;
+        submitBtn.disabled = true;
+
+        const chosenDay = dateInput.value || todayKey;
+        const endDate =
+          chosenDay === todayKey ? new Date() : parseDayKey(chosenDay);
+        const startDate = new Date(endDate.getTime() - mins * 60000);
+        const nowIso = formatLocalISO(new Date());
+
+        await store.put('sessions', {
+          id: createId('s'),
+          trackId,
+          ref: null,
+          startedAt: formatLocalISO(startDate),
+          endedAt: formatLocalISO(endDate),
+          pausedMs: 0,
+          pauses: [],
+          rating: null,
+          nextStep: nextInput.value.trim() || null,
+          position: null,
+          source: 'manual',
+          dayKey: chosenDay,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+        });
+
+        close('saved');
+        showToast(t('record.toastManualSaved', { duration: formatDurationJa(mins) }));
+        if (onSaved) onSaved();
+      });
+
+      return form;
+    },
+  });
+}
+
+function openEditSessionSheet({ session, store, pack, settings, onRefresh }) {
+  let trackId = session.trackId || 'exam';
+  const currentMins = getSessionDurationMin(session);
+  const currentEffMs = getSessionEffectiveMs(session);
+
+  const trackOptions = [
+    { value: 'exam', label: resolveTrackLabel('exam', settings, pack) },
+    { value: 'research', label: resolveTrackLabel('research', settings, pack) },
+    { value: 'assignment', label: resolveTrackLabel('assignment', settings, pack) },
+  ];
+
+  openSheet({
+    title: t('record.editSessionTitle'),
+    content: ({ close }) => {
+      const form = document.createElement('form');
+      form.className = 'sheet-actions-col';
+      form.style.gap = '16px';
+      form.noValidate = true;
+
+      const trackField = document.createElement('div');
+      trackField.className = 'field';
+      const trackLbl = document.createElement('span');
+      trackLbl.className = 'field-label';
+      trackLbl.textContent = t('record.fieldTrack');
+      const seg = createSegmented({
+        ariaLabel: t('record.fieldTrack'),
+        value: trackId,
+        options: trackOptions,
+        onChange: (v) => {
+          trackId = v;
+        },
+      });
+      trackField.append(trackLbl, seg.el);
+      form.appendChild(trackField);
+
+      const durField = document.createElement('div');
+      durField.className = 'field';
+      const durLbl = document.createElement('label');
+      durLbl.className = 'field-label';
+      durLbl.htmlFor = 'edit-session-min';
+      durLbl.textContent = t('record.fieldDuration');
+      const minInput = document.createElement('input');
+      minInput.id = 'edit-session-min';
+      minInput.type = 'number';
+      minInput.inputMode = 'numeric';
+      minInput.min = '0';
+      minInput.max = '720';
+      minInput.className = 'text-input tabular';
+      minInput.value = String(currentMins);
+      durField.append(durLbl, minInput);
+      form.appendChild(durField);
+
+      const nextField = document.createElement('div');
+      nextField.className = 'field';
+      const nextLbl = document.createElement('label');
+      nextLbl.className = 'field-label';
+      nextLbl.htmlFor = 'edit-session-next';
+      nextLbl.textContent = t('record.fieldNextStep');
+      const nextInput = document.createElement('input');
+      nextInput.id = 'edit-session-next';
+      nextInput.type = 'text';
+      nextInput.className = 'text-input';
+      nextInput.value = session.nextStep || '';
+      nextField.append(nextLbl, nextInput);
+      form.appendChild(nextField);
+
+      const posField = document.createElement('div');
+      posField.className = 'field';
+      const posLbl = document.createElement('label');
+      posLbl.className = 'field-label';
+      posLbl.htmlFor = 'edit-session-pos';
+      posLbl.textContent = t('record.fieldPosition');
+      const posInput = document.createElement('input');
+      posInput.id = 'edit-session-pos';
+      posInput.type = 'text';
+      posInput.className = 'text-input';
+      posInput.value = session.position || '';
+      posField.append(posLbl, posInput);
+      form.appendChild(posField);
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn btn-primary btn-lg pressable';
+      saveBtn.textContent = t('record.saveSession');
+      form.appendChild(saveBtn);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger pressable';
+      delBtn.append(
+        createIcon('trash-2', { size: 18 }),
+        document.createTextNode(t('record.deleteSession'))
+      );
+      delBtn.addEventListener('click', () => {
+        openAlertDialog({
+          title: t('record.deleteSessionConfirmTitle'),
+          body: t('record.deleteSessionConfirmBody', {
+            duration: formatSessionDurationJa(currentEffMs),
+          }),
+          confirmLabel: t('plan.deleteConfirmOk'),
+          onConfirm: async () => {
+            await store.remove('sessions', session.id);
+            close('deleted');
+            showToast(t('record.toastSessionDeleted'));
+            onRefresh();
+          },
+        });
+      });
+      form.appendChild(delBtn);
+
+      let saving = false;
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (saving) return;
+        saving = true;
+        saveBtn.disabled = true;
+
+        const nextMins = Math.max(0, Math.floor(parseInt(minInput.value, 10) || 0));
+        const endDate = session.endedAt ? new Date(session.endedAt) : new Date();
+        const startDate = new Date(endDate.getTime() - nextMins * 60000);
+        const nowIso = formatLocalISO(new Date());
+
+        await store.put('sessions', {
+          ...session,
+          trackId,
+          startedAt: formatLocalISO(startDate),
+          endedAt: formatLocalISO(endDate),
+          pausedMs: 0,
+          nextStep: nextInput.value.trim() || null,
+          position: posInput.value.trim() || null,
+          updatedAt: nowIso,
+        });
+
+        close('saved');
+        showToast(t('record.toastSessionUpdated'));
+        onRefresh();
+      });
+
+      return form;
+    },
+  });
+}
+
+/**
+ * Render Record tab screen (Design 1-6, 4-2).
+ */
+export function renderRecordScreen(
+  container,
+  { store, pack, onRefresh }
+) {
+  const snap = store.snapshot();
+  const { sessions, tasks, dayLogs, settings } = snap;
+  const dayStartHour = settings?.dayStartHour ?? 4;
+  const todayKey = getDayKey(new Date(), dayStartHour);
+
+  const totals = computeTodayTotals({ sessions, todayKey });
+  const weekly = computeWeeklySummary({
+    sessions,
+    todayKey,
+    weeklyTargetMin: settings?.weeklyTargetMin,
+  });
+  const streak = computeStreak({ sessions, dayLogs, todayKey });
+  const monthDays = computeMonthlyStudyDays({ sessions, dayLogs, todayKey });
+
+  const todaySessions = sessions
+    .filter((s) => s && !s.deletedAt && s.dayKey === todayKey)
+    .slice()
+    .sort((a, b) => {
+      const ta = new Date(a.endedAt || a.startedAt || a.createdAt || 0).getTime();
+      const tb = new Date(b.endedAt || b.startedAt || b.createdAt || 0).getTime();
+      return tb - ta;
+    });
+
+  // Check if today has only <1 min session(s)
+  const todayHasSubMinuteOnly =
+    totals.totalMin === 0 &&
+    todaySessions.some((s) => getSessionEffectiveMs(s) > 0);
+
+  // Header
+  const header = document.createElement('header');
+  header.className = 'screen-header';
+  const h1 = document.createElement('h1');
+  h1.className = 't-title2';
+  h1.textContent = t('record.title');
+  header.appendChild(h1);
+  container.appendChild(header);
+
+  // Responsive 2-column grid at >=600px (Design 4-2)
+  const grid = document.createElement('div');
+  grid.className = 'record-grid';
+
+  const primaryCol = document.createElement('div');
+  primaryCol.className = 'record-primary';
+
+  // 1. Today's Total (Hero) + Stacked Bar + Text Legend + Week/Target + Streak
+  const heroCard = document.createElement('section');
+  heroCard.className = 'card record-hero-card';
+
+  const todayLbl = document.createElement('div');
+  todayLbl.className = 'section-title';
+  todayLbl.textContent = t('record.todayHeading');
+
+  const bigTotal = document.createElement('div');
+  bigTotal.className = 't-title1 tabular record-hero-total';
+  bigTotal.textContent = todayHasSubMinuteOnly
+    ? t('time.underOneMinute')
+    : formatDurationJa(totals.totalMin);
+
+  // Stacked bar (8px, radius 4)
+  const bar = document.createElement('div');
+  bar.className = 'stacked-bar';
+  bar.setAttribute('aria-hidden', 'true');
+  if (totals.totalMin > 0) {
+    for (const trId of ['exam', 'research', 'assignment']) {
+      const m = totals.byTrack[trId] || 0;
+      if (m <= 0) continue;
+      const seg = document.createElement('div');
+      seg.className = `stacked-seg-${trId}`;
+      seg.style.width = `${(m / totals.totalMin) * 100}%`;
+      bar.appendChild(seg);
+    }
+  }
+
+  // Text legend (direct text + track shapes)
+  const legend = document.createElement('div');
+  legend.className = 'summary-legend';
+  for (const trId of ['exam', 'research', 'assignment']) {
+    const item = document.createElement('span');
+    item.className = 'legend-item';
+    item.append(
+      createTrackShape(trId),
+      document.createTextNode(
+        `${resolveTrackLabel(trId, settings, pack)} ${formatDurationJa(totals.byTrack[trId] || 0)}`
+      )
+    );
+    legend.appendChild(item);
+  }
+
+  heroCard.append(todayLbl, bigTotal, bar, legend);
+
+  // Weekly target line (ONLY when weekly target is configured)
+  if (weekly.hasTarget) {
+    const weekLine = document.createElement('p');
+    weekLine.className = 'record-stat-line tabular';
+    weekLine.textContent = t('record.weekSummary', {
+      actual: formatDurationJa(weekly.totalMin),
+      target: formatDurationJa(weekly.targetTotalMin),
+    });
+    heroCard.appendChild(weekLine);
+  }
+
+  // Streak line: 連続 n日（うち最小ライン m日） · 今月 k日
+  const streakLine = document.createElement('p');
+  streakLine.className = 'record-stat-line tabular';
+  streakLine.textContent = t('record.streakSummary', {
+    days: streak.streakDays,
+    minLineDays: streak.minLineDays,
+    monthDays,
+  });
+  heroCard.appendChild(streakLine);
+
+  primaryCol.appendChild(heroCard);
+
+  // 2. Heatmap Card (12 weeks at 390px, 26 weeks at 820px+)
+  const hmCard = document.createElement('section');
+  hmCard.className = 'card';
+  const heatmapHandle = createHeatmap({ sessions, dayLogs, todayKey });
+  hmCard.appendChild(heatmapHandle.el);
+  primaryCol.appendChild(hmCard);
+
+  // 3. Action buttons: [日次ノート用にコピー] [記録を追加]
+  const actionRow = document.createElement('div');
+  actionRow.className = 'record-actions';
+
+  const copyBtn = document.createElement('button');
+  copyBtn.type = 'button';
+  copyBtn.className = 'btn btn-secondary pressable';
+  copyBtn.append(
+    createIcon('copy', { size: 18 }),
+    document.createTextNode(t('record.copyMarkdown'))
+  );
+  copyBtn.addEventListener('click', async () => {
+    const md = generateDailyMarkdown({ todayKey, sessions, tasks, pack, settings });
+    const ok = await copyTextToClipboard(md);
+    showToast(ok ? t('record.toastCopied') : t('record.toastCopyFailed'));
+  });
+
+  const manualBtn = document.createElement('button');
+  manualBtn.type = 'button';
+  manualBtn.className = 'btn btn-primary pressable';
+  manualBtn.append(
+    createIcon('plus', { size: 18 }),
+    document.createTextNode(t('record.addManual'))
+  );
+  manualBtn.addEventListener('click', () => {
+    openManualSessionSheet({
+      store,
+      pack,
+      settings,
+      sessions,
+      todayKey,
+      onSaved: onRefresh,
+    });
+  });
+
+  actionRow.append(copyBtn, manualBtn);
+  primaryCol.appendChild(actionRow);
+
+  // 4. Secondary column: Today's sessions (<details>)
+  const sideCol = document.createElement('div');
+  sideCol.className = 'record-side';
+
+  const details = document.createElement('details');
+  details.className = 'collapse-details';
+  if (globalThis.matchMedia?.('(min-width: 600px)')?.matches && todaySessions.length > 0) {
+    details.open = true;
+  }
+
+  const summary = document.createElement('summary');
+  summary.className = 'collapse-summary pressable tabular';
+  summary.textContent = t('record.todaySessionsSummary', { count: todaySessions.length });
+  details.appendChild(summary);
+
+  if (todaySessions.length === 0) {
+    const emptyCard = document.createElement('div');
+    emptyCard.className = 'card';
+    const p = document.createElement('p');
+    p.className = 't-subhead';
+    p.textContent = t('record.noSessionsToday');
+    emptyCard.appendChild(p);
+    details.appendChild(emptyCard);
+  } else {
+    const ul = document.createElement('ul');
+    ul.className = 'row-list';
+
+    for (const s of todaySessions) {
+      const li = document.createElement('li');
+      li.className = 'row-item';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'row-body row-body--no-check pressable pressable-surface';
+
+      const main = document.createElement('span');
+      main.className = 'row-main';
+
+      const shapeWrap = document.createElement('span');
+      shapeWrap.className = 'row-shape-wrap';
+      shapeWrap.appendChild(
+        createTrackShape(s.trackId, {
+          ariaLabel: resolveTrackLabel(s.trackId, settings, pack),
+        })
+      );
+      main.appendChild(shapeWrap);
+
+      const textWrap = document.createElement('span');
+      textWrap.className = 'row-text';
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'row-title';
+      titleEl.textContent = resolveSessionDisplayTitle(s, { tasks, pack, settings });
+      textWrap.appendChild(titleEl);
+
+      const subParts = [];
+      if (s.startedAt && s.endedAt) {
+        subParts.push(`${formatTimeHHMM(new Date(s.startedAt))}–${formatTimeHHMM(new Date(s.endedAt))}`);
+      }
+      if (s.nextStep) {
+        subParts.push(t('today.nextStepPrefix', { text: s.nextStep }));
+      }
+      if (subParts.length > 0) {
+        const subEl = document.createElement('span');
+        subEl.className = 'row-subtitle tabular';
+        subEl.textContent = subParts.join(' · ');
+        textWrap.appendChild(subEl);
+      }
+
+      main.appendChild(textWrap);
+      btn.appendChild(main);
+
+      const meta = document.createElement('span');
+      meta.className = 'row-meta tabular';
+      meta.textContent = formatSessionDurationJa(getSessionEffectiveMs(s));
+      btn.appendChild(meta);
+
+      const openEdit = () =>
+        openEditSessionSheet({ session: s, store, pack, settings, onRefresh });
+
+      // Long-press / contextmenu for edit & delete (Design 1-6)
+      attachLongPress(btn, openEdit);
+      // Also open edit on keyboard Enter/Space or explicit tap so touch & keyboard both work
+      btn.addEventListener('click', openEdit);
+
+      li.appendChild(btn);
+      ul.appendChild(li);
+    }
+
+    details.appendChild(ul);
+    const hint = document.createElement('p');
+    hint.className = 't-footnote';
+    hint.style.marginTop = '8px';
+    hint.textContent = t('record.sessionRowHint');
+    details.appendChild(hint);
+  }
+
+  sideCol.appendChild(details);
+  grid.append(primaryCol, sideCol);
+  container.appendChild(grid);
+
+  return {
+    destroy() {
+      heatmapHandle.destroy();
+    },
+  };
+}

@@ -1,0 +1,611 @@
+import {
+  diffDays,
+  formatLocalISO,
+  formatShortDateJa,
+  getDayKey,
+} from '../../domain/daykey.js';
+import {
+  computeDailyPaceMin,
+  groupAssignments,
+  listResearchTasks,
+  normalizeObsidianInput,
+} from '../../domain/plan.js';
+import { t } from '../../i18n/ja.js';
+import { createIcon, createTrackShape } from '../icon.js';
+import { createRow } from '../components/row.js';
+import { createSegmented } from '../components/segmented.js';
+import { openAlertDialog, openSheet } from '../components/sheet.js';
+import { showToast } from '../components/toast.js';
+import { openAddTaskSheet } from './today.js';
+
+let activeSegment = 'assignment';
+let selectedTaskId = null;
+
+function isSplitLayout() {
+  return globalThis.matchMedia?.('(min-width: 600px)')?.matches ?? false;
+}
+
+function buildAssignmentSubtitle(task, todayKey) {
+  const parts = [];
+  if (task.dueOn) {
+    const diff = diffDays(todayKey, task.dueOn);
+    const shortDate = formatShortDateJa(task.dueOn);
+    if (diff < 0) {
+      parts.push(`${shortDate} ${t('plan.overdueDays', { days: Math.abs(diff) })}`);
+    } else if (diff === 0) {
+      parts.push(`${shortDate} ${t('today.badgeDueToday')}`);
+    } else {
+      parts.push(`${shortDate} ${t('today.daysLeft', { days: diff })}`);
+    }
+  }
+  const pace = computeDailyPaceMin(task.estimateMin, todayKey, task.dueOn);
+  if (pace != null) {
+    parts.push(t('plan.dailyPace', { minutes: pace }));
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function createTaskDetailContent({
+  task,
+  settings,
+  todayKey,
+  store,
+  onStartSession,
+  onRefresh,
+  closeSheet = null,
+}) {
+  const form = document.createElement('form');
+  form.className = 'detail-form';
+  form.noValidate = true;
+
+  // Pace hint banner if estimate + dueOn present
+  const pace = computeDailyPaceMin(task.estimateMin, todayKey, task.dueOn);
+  if (pace != null && task.status !== 'done') {
+    const paceNote = document.createElement('div');
+    paceNote.className = 'pace-line tabular';
+    paceNote.textContent = `${formatShortDateJa(task.dueOn)} · ${t('plan.dailyPace', { minutes: pace })}`;
+    form.appendChild(paceNote);
+  }
+
+  // Title
+  const titleField = document.createElement('div');
+  titleField.className = 'field';
+  const titleLabel = document.createElement('label');
+  titleLabel.className = 'field-label';
+  titleLabel.htmlFor = `plan-title-${task.id}`;
+  titleLabel.textContent = t('plan.fieldTitle');
+  const titleInput = document.createElement('input');
+  titleInput.id = `plan-title-${task.id}`;
+  titleInput.type = 'text';
+  titleInput.className = 'text-input';
+  titleInput.value = task.title || '';
+  const titleErr = document.createElement('p');
+  titleErr.className = 'field-error';
+  titleErr.hidden = true;
+  titleField.append(titleLabel, titleInput, titleErr);
+  form.appendChild(titleField);
+
+  // Due date + clear button
+  const dueField = document.createElement('div');
+  dueField.className = 'field';
+  const dueLabel = document.createElement('label');
+  dueLabel.className = 'field-label';
+  dueLabel.htmlFor = `plan-due-${task.id}`;
+  dueLabel.textContent = t('plan.fieldDueOn');
+  const dueRow = document.createElement('div');
+  dueRow.className = 'input-inline-row';
+  const dueInput = document.createElement('input');
+  dueInput.id = `plan-due-${task.id}`;
+  dueInput.type = 'date';
+  dueInput.className = 'text-input';
+  dueInput.value = task.dueOn || '';
+  const clearDueBtn = document.createElement('button');
+  clearDueBtn.type = 'button';
+  clearDueBtn.className = 'btn btn-secondary btn-sm pressable';
+  clearDueBtn.textContent = t('plan.clearDue');
+  clearDueBtn.addEventListener('click', () => {
+    dueInput.value = '';
+  });
+  dueRow.append(dueInput, clearDueBtn);
+  dueField.append(dueLabel, dueRow);
+  form.appendChild(dueField);
+
+  // Estimate minutes
+  const estField = document.createElement('div');
+  estField.className = 'field';
+  const estLabel = document.createElement('label');
+  estLabel.className = 'field-label';
+  estLabel.htmlFor = `plan-est-${task.id}`;
+  estLabel.textContent = t('plan.fieldEstimate');
+  const estInput = document.createElement('input');
+  estInput.id = `plan-est-${task.id}`;
+  estInput.type = 'number';
+  estInput.inputMode = 'numeric';
+  estInput.min = '5';
+  estInput.max = '9999';
+  estInput.className = 'text-input tabular';
+  estInput.placeholder = t('taskAdd.estimatePlaceholder');
+  estInput.value = task.estimateMin != null ? String(task.estimateMin) : '';
+  estField.append(estLabel, estInput);
+  form.appendChild(estField);
+
+  // Next step
+  const nextField = document.createElement('div');
+  nextField.className = 'field';
+  const nextLabel = document.createElement('label');
+  nextLabel.className = 'field-label';
+  nextLabel.htmlFor = `plan-next-${task.id}`;
+  nextLabel.textContent = t('plan.fieldNextStep');
+  const nextInput = document.createElement('input');
+  nextInput.id = `plan-next-${task.id}`;
+  nextInput.type = 'text';
+  nextInput.className = 'text-input';
+  nextInput.placeholder = t('taskAdd.nextStepPlaceholder');
+  nextInput.value = task.nextStep || '';
+  nextField.append(nextLabel, nextInput);
+  form.appendChild(nextField);
+
+  // Obsidian link (vault/file encoded via encodeURIComponent)
+  const obsField = document.createElement('div');
+  obsField.className = 'field';
+  const obsLabel = document.createElement('label');
+  obsLabel.className = 'field-label';
+  obsLabel.htmlFor = `plan-obs-${task.id}`;
+  obsLabel.textContent = t('plan.fieldObsidian');
+  const obsInput = document.createElement('input');
+  obsInput.id = `plan-obs-${task.id}`;
+  obsInput.type = 'text';
+  obsInput.className = 'text-input';
+  obsInput.placeholder = t('plan.fieldObsidianPlaceholder');
+  obsInput.value = task.links?.obsidian || '';
+  const obsHelp = document.createElement('p');
+  obsHelp.className = 't-footnote';
+  const vault = settings?.links?.obsidianVault;
+  obsHelp.textContent = vault
+    ? t('plan.fieldObsidianHelpVault', { vault })
+    : t('plan.fieldObsidianHelpNoVault');
+  obsField.append(obsLabel, obsInput, obsHelp);
+
+  if (task.links?.obsidian) {
+    const openLink = document.createElement('a');
+    openLink.className = 'session-link-btn pressable pressable-surface';
+    openLink.href = task.links.obsidian;
+    openLink.append(
+      document.createTextNode(t('plan.openObsidian')),
+      createIcon('arrow-up-right', { size: 16 })
+    );
+    obsField.appendChild(openLink);
+  }
+  form.appendChild(obsField);
+
+  // Action buttons
+  const actions = document.createElement('div');
+  actions.className = 'sheet-actions-col';
+  actions.style.gap = '10px';
+
+  if (task.status !== 'done') {
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'btn btn-primary btn-lg pressable';
+    startBtn.textContent = t('detail.startSession');
+    startBtn.addEventListener('click', () => {
+      if (closeSheet) closeSheet('start');
+      onStartSession({
+        trackId: task.trackId,
+        ref: { type: 'task', id: task.id, title: task.title },
+        prevPosition: task.position || null,
+      });
+    });
+    actions.appendChild(startBtn);
+  }
+
+  const saveRow = document.createElement('div');
+  saveRow.className = 'detail-btn-row';
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'submit';
+  saveBtn.className = 'btn btn-secondary pressable';
+  saveBtn.textContent = t('plan.saveBtn');
+
+  const toggleDoneBtn = document.createElement('button');
+  toggleDoneBtn.type = 'button';
+  toggleDoneBtn.className = 'btn btn-secondary pressable';
+  toggleDoneBtn.textContent = task.status === 'done' ? t('plan.markOpen') : t('plan.markDone');
+
+  let toggling = false;
+  toggleDoneBtn.addEventListener('click', async () => {
+    if (toggling) return;
+    toggling = true;
+    toggleDoneBtn.disabled = true;
+    const nowIso = formatLocalISO(new Date());
+    const nextDone = task.status !== 'done';
+    await store.put('tasks', {
+      ...task,
+      status: nextDone ? 'done' : 'open',
+      doneAt: nextDone ? nowIso : null,
+      updatedAt: nowIso,
+    });
+    if (closeSheet) closeSheet('status');
+    showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'));
+    onRefresh();
+  });
+
+  saveRow.append(saveBtn, toggleDoneBtn);
+  actions.appendChild(saveRow);
+
+  const delBtn = document.createElement('button');
+  delBtn.type = 'button';
+  delBtn.className = 'btn btn-danger pressable';
+  delBtn.append(createIcon('trash-2', { size: 18 }), document.createTextNode(t('plan.deleteBtn')));
+  delBtn.addEventListener('click', () => {
+    openAlertDialog({
+      title: t('plan.deleteConfirmTitle'),
+      body: t('plan.deleteConfirmBody', { title: task.title }),
+      confirmLabel: t('plan.deleteConfirmOk'),
+      onConfirm: async () => {
+        await store.remove('tasks', task.id);
+        if (selectedTaskId === task.id) selectedTaskId = null;
+        if (closeSheet) closeSheet('deleted');
+        showToast(t('plan.toastDeleted'));
+        onRefresh();
+      },
+    });
+  });
+  actions.appendChild(delBtn);
+
+  form.appendChild(actions);
+
+  let saving = false;
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const nextTitle = titleInput.value.trim();
+    if (!nextTitle) {
+      titleErr.textContent = t('taskAdd.titleRequired');
+      titleErr.hidden = false;
+      titleInput.focus();
+      return;
+    }
+    saving = true;
+    saveBtn.disabled = true;
+
+    const estVal = parseInt(estInput.value, 10);
+    const obsUri = normalizeObsidianInput(obsInput.value, settings?.links?.obsidianVault);
+    const nowIso = formatLocalISO(new Date());
+
+    await store.put('tasks', {
+      ...task,
+      title: nextTitle,
+      dueOn: dueInput.value || null,
+      estimateMin: Number.isFinite(estVal) && estVal > 0 ? estVal : null,
+      nextStep: nextInput.value.trim() || null,
+      links: {
+        ...(task.links || {}),
+        obsidian: obsUri,
+      },
+      updatedAt: nowIso,
+    });
+
+    if (closeSheet) closeSheet('saved');
+    showToast(t('plan.toastSaved'));
+    onRefresh();
+  });
+
+  return form;
+}
+
+/**
+ * Render Plan tab screen (Design 1-4, 4-2).
+ */
+export function renderPlanScreen(
+  container,
+  { store, onStartSession, onRefresh }
+) {
+  const snap = store.snapshot();
+  const { tasks, settings } = snap;
+  const dayStartHour = settings?.dayStartHour ?? 4;
+  const todayKey = getDayKey(new Date(), dayStartHour);
+
+  // Header: 予定 + "+" button
+  const header = document.createElement('header');
+  header.className = 'screen-header';
+
+  const h1 = document.createElement('h1');
+  h1.className = 't-title2';
+  h1.textContent = t('plan.title');
+
+  const addBtn = document.createElement('button');
+  addBtn.type = 'button';
+  addBtn.className = 'icon-btn pressable';
+  addBtn.setAttribute('aria-label', t('plan.addAria'));
+  addBtn.appendChild(createIcon('plus', { size: 22 }));
+  addBtn.addEventListener('click', () => {
+    openAddTaskSheet({
+      store,
+      todayKey,
+      defaultTrack: activeSegment,
+      onSaved: (rec) => {
+        selectedTaskId = rec.id;
+        onRefresh();
+      },
+    });
+  });
+
+  header.append(h1, addBtn);
+  container.appendChild(header);
+
+  // Segmented control: [課題 | 研究]
+  const segWrap = document.createElement('div');
+  segWrap.className = 'screen-segmented';
+  const seg = createSegmented({
+    ariaLabel: t('plan.segmentAria'),
+    value: activeSegment,
+    options: [
+      { value: 'assignment', label: t('tracks.assignment') },
+      { value: 'research', label: t('tracks.research') },
+    ],
+    onChange: (val) => {
+      activeSegment = val;
+      selectedTaskId = null;
+      onRefresh();
+    },
+  });
+  segWrap.appendChild(seg.el);
+  container.appendChild(segWrap);
+
+  const assignmentGroups = groupAssignments(tasks, todayKey);
+  const researchLists = listResearchTasks(tasks);
+
+  const visibleTasks =
+    activeSegment === 'assignment'
+      ? [
+          ...assignmentGroups.overdue,
+          ...assignmentGroups.thisWeek,
+          ...assignmentGroups.later,
+          ...assignmentGroups.noDue,
+          ...assignmentGroups.completed,
+        ]
+      : [...researchLists.open, ...researchLists.completed];
+
+  let selectedTask = visibleTasks.find((tk) => tk.id === selectedTaskId) || null;
+  if (!selectedTask && isSplitLayout() && visibleTasks.length > 0) {
+    selectedTask = visibleTasks[0];
+    selectedTaskId = selectedTask.id;
+  }
+
+  const split = document.createElement('div');
+  split.className = 'split-layout';
+
+  const listPane = document.createElement('div');
+  listPane.className = 'split-list';
+
+  const detailPane = document.createElement('aside');
+  detailPane.className = 'split-detail';
+
+  function openTaskDetail(task) {
+    selectedTaskId = task.id;
+    if (isSplitLayout()) {
+      onRefresh();
+      return;
+    }
+    openSheet({
+      title: task.title,
+      content: ({ close }) =>
+        createTaskDetailContent({
+          task,
+          settings,
+          todayKey,
+          store,
+          onStartSession,
+          onRefresh,
+          closeSheet: close,
+        }),
+    });
+  }
+
+  function makeTaskRow(task) {
+    const isAssignment = task.trackId === 'assignment';
+    let subtitle = null;
+    let metaText = null;
+    let metaIsBadge = false;
+
+    if (isAssignment) {
+      subtitle = buildAssignmentSubtitle(task, todayKey);
+      if (task.status !== 'done' && task.dueOn) {
+        const diff = diffDays(todayKey, task.dueOn);
+        if (diff < 0) {
+          metaText = t('today.badgeOverdue');
+          metaIsBadge = true;
+        } else if (diff === 0) {
+          metaText = t('today.badgeDueToday');
+          metaIsBadge = true;
+        }
+      }
+    } else {
+      subtitle = task.nextStep || null;
+    }
+
+    const row = createRow({
+      title: task.title,
+      subtitle,
+      trackId: task.trackId,
+      trackLabel: t(isAssignment ? 'tracks.assignment' : 'tracks.research'),
+      metaText,
+      metaIsBadge,
+      checked: task.status === 'done',
+      checkAriaLabel: t('today.checkAria', { title: task.title }),
+      onClick: () => openTaskDetail(task),
+      onCheck: async () => {
+        const prev = { ...task };
+        const nowIso = formatLocalISO(new Date());
+        const nextDone = task.status !== 'done';
+        await store.put('tasks', {
+          ...prev,
+          status: nextDone ? 'done' : 'open',
+          doneAt: nextDone ? nowIso : null,
+          updatedAt: nowIso,
+        });
+        onRefresh();
+        showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'), {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 4000,
+          onAction: async () => {
+            await store.put('tasks', { ...prev, updatedAt: formatLocalISO(new Date()) });
+            onRefresh();
+          },
+        });
+      },
+    });
+
+    if (isSplitLayout() && selectedTask && selectedTask.id === task.id) {
+      row.classList.add('is-selected-row');
+      row.setAttribute('aria-current', 'true');
+    }
+    return row;
+  }
+
+  function renderCompletedDetails(completedList) {
+    if (completedList.length === 0) return;
+    const details = document.createElement('details');
+    details.className = 'collapse-details section-block';
+    const summary = document.createElement('summary');
+    summary.className = 'collapse-summary pressable';
+    summary.textContent = t('plan.completedSummary', { count: completedList.length });
+    details.appendChild(summary);
+
+    const ul = document.createElement('ul');
+    ul.className = 'row-list';
+    for (const tk of completedList) {
+      ul.appendChild(makeTaskRow(tk));
+    }
+    details.appendChild(ul);
+    listPane.appendChild(details);
+  }
+
+  if (activeSegment === 'assignment') {
+    const groupDefs = [
+      { key: 'overdue', title: t('plan.groupOverdue'), items: assignmentGroups.overdue },
+      { key: 'thisWeek', title: t('plan.groupThisWeek'), items: assignmentGroups.thisWeek },
+      { key: 'later', title: t('plan.groupLater'), items: assignmentGroups.later },
+      { key: 'noDue', title: t('plan.groupNoDue'), items: assignmentGroups.noDue },
+    ];
+
+    const hasOpen = groupDefs.some((g) => g.items.length > 0);
+    if (!hasOpen) {
+      const card = document.createElement('div');
+      card.className = 'state-card';
+      const p = document.createElement('p');
+      p.className = 'state-card-text';
+      p.textContent = t('plan.emptyAssignment');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-primary btn-sm pressable';
+      btn.textContent = t('plan.emptyAssignmentAction');
+      btn.addEventListener('click', () => {
+        openAddTaskSheet({ store, todayKey, defaultTrack: 'assignment', onSaved: onRefresh });
+      });
+      card.append(p, btn);
+      listPane.appendChild(card);
+    } else {
+      for (const g of groupDefs) {
+        if (g.items.length === 0) continue;
+        const sec = document.createElement('section');
+        sec.className = 'section-block';
+        const head = document.createElement('div');
+        head.className = 'section-heading';
+        const h2 = document.createElement('h2');
+        h2.className = 'section-title';
+        h2.textContent = g.title;
+        const cnt = document.createElement('span');
+        cnt.className = 'section-count';
+        cnt.textContent = String(g.items.length);
+        head.append(h2, cnt);
+        sec.appendChild(head);
+
+        const ul = document.createElement('ul');
+        ul.className = 'row-list';
+        for (const tk of g.items) {
+          ul.appendChild(makeTaskRow(tk));
+        }
+        sec.appendChild(ul);
+        listPane.appendChild(sec);
+      }
+    }
+
+    renderCompletedDetails(assignmentGroups.completed);
+  } else {
+    if (researchLists.open.length === 0) {
+      const card = document.createElement('div');
+      card.className = 'state-card';
+      const p = document.createElement('p');
+      p.className = 'state-card-text';
+      p.textContent = t('plan.emptyResearch');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-primary btn-sm pressable';
+      btn.textContent = t('plan.emptyResearchAction');
+      btn.addEventListener('click', () => {
+        openAddTaskSheet({ store, todayKey, defaultTrack: 'research', onSaved: onRefresh });
+      });
+      card.append(p, btn);
+      listPane.appendChild(card);
+    } else {
+      const ul = document.createElement('ul');
+      ul.className = 'row-list';
+      for (const tk of researchLists.open) {
+        ul.appendChild(makeTaskRow(tk));
+      }
+      listPane.appendChild(ul);
+    }
+
+    renderCompletedDetails(researchLists.completed);
+  }
+
+  // Right detail pane (shown at >=600px)
+  if (selectedTask) {
+    const card = document.createElement('div');
+    card.className = 'card split-detail-card';
+
+    const dHead = document.createElement('div');
+    dHead.className = 'split-detail-header';
+    dHead.appendChild(createTrackShape(selectedTask.trackId));
+    const dTitle = document.createElement('h2');
+    dTitle.className = 't-headline';
+    dTitle.textContent = selectedTask.title;
+    dHead.appendChild(dTitle);
+    card.appendChild(dHead);
+
+    card.appendChild(
+      createTaskDetailContent({
+        task: selectedTask,
+        settings,
+        todayKey,
+        store,
+        onStartSession,
+        onRefresh,
+      })
+    );
+    detailPane.appendChild(card);
+  } else {
+    const emptyDetail = document.createElement('div');
+    emptyDetail.className = 'card split-detail-empty';
+    const p = document.createElement('p');
+    p.className = 't-subhead';
+    p.textContent = t('plan.selectPrompt');
+    emptyDetail.appendChild(p);
+    detailPane.appendChild(emptyDetail);
+  }
+
+  split.append(listPane, detailPane);
+  container.appendChild(split);
+
+  const mq = globalThis.matchMedia?.('(min-width: 600px)');
+  const onMqChange = () => onRefresh();
+  mq?.addEventListener?.('change', onMqChange);
+
+  return {
+    destroy() {
+      mq?.removeEventListener?.('change', onMqChange);
+    },
+  };
+}

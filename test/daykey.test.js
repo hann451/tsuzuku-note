@@ -1,0 +1,90 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addDays,
+  diffDays,
+  formatDurationJa,
+  formatElapsed,
+  formatSessionDurationJa,
+  getDayKey,
+  getDurationMinutesFloor,
+} from '../src/domain/daykey.js';
+import { getSessionDurationMin } from '../src/domain/today.js';
+
+test('daykey: 03:59 belongs to previous day and 04:00 starts current day', () => {
+  const beforeCutoff = new Date(2026, 11, 26, 3, 59, 59); // 2026-12-26 03:59:59 local
+  const atCutoff = new Date(2026, 11, 26, 4, 0, 0);      // 2026-12-26 04:00:00 local
+
+  assert.equal(getDayKey(beforeCutoff, 4), '2026-12-25');
+  assert.equal(getDayKey(atCutoff, 4), '2026-12-26');
+});
+
+test('daykey: crosses month-end, non-leap Feb, leap Feb, and year-end boundaries', () => {
+  // March 1 at 03:59 in non-leap year 2026 -> Feb 28
+  assert.equal(getDayKey(new Date(2026, 2, 1, 3, 59, 0), 4), '2026-02-28');
+  assert.equal(getDayKey(new Date(2026, 2, 1, 4, 0, 0), 4), '2026-03-01');
+
+  // March 1 at 03:59 in leap year 2024 -> Feb 29
+  assert.equal(getDayKey(new Date(2024, 2, 1, 3, 59, 0), 4), '2024-02-29');
+
+  // May 1 at 02:30 -> April 30
+  assert.equal(getDayKey(new Date(2026, 4, 1, 2, 30, 0), 4), '2026-04-30');
+
+  // Jan 1 at 03:59 -> Dec 31 of previous year
+  assert.equal(getDayKey(new Date(2027, 0, 1, 3, 59, 0), 4), '2026-12-31');
+  assert.equal(getDayKey(new Date(2027, 0, 1, 4, 0, 0), 4), '2027-01-01');
+});
+
+test('addDays and diffDays handle month-ends and leap years accurately', () => {
+  assert.equal(addDays('2026-01-31', 1), '2026-02-01');
+  assert.equal(addDays('2026-02-28', 1), '2026-03-01');
+  assert.equal(addDays('2024-02-28', 1), '2024-02-29');
+  assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDays('2026-03-01', -1), '2026-02-28');
+
+  assert.equal(diffDays('2026-12-26', '2026-12-28'), 2);
+  assert.equal(diffDays('2026-12-26', '2026-12-26'), 0);
+  assert.equal(diffDays('2026-12-26', '2026-12-24'), -2);
+  assert.equal(diffDays('2026-12-26', '2027-01-08'), 13);
+});
+
+test('formatElapsed switches from mm:ss to h:mm:ss at 1 hour', () => {
+  assert.deepEqual(formatElapsed(0), { text: '00:00', isLong: false });
+  assert.deepEqual(formatElapsed(754000), { text: '12:34', isLong: false });
+  assert.deepEqual(formatElapsed(3599000), { text: '59:59', isLong: false });
+  assert.deepEqual(formatElapsed(3600000), { text: '1:00:00', isLong: true });
+  assert.deepEqual(formatElapsed(5025000), { text: '1:23:45', isLong: true });
+});
+
+test('duration floor rule: <1 min displays 1分未満 and records 0 min; >=1 min floors without rounding', () => {
+  assert.equal(getDurationMinutesFloor(2000), 0);
+  assert.equal(getDurationMinutesFloor(59999), 0);
+  assert.equal(getDurationMinutesFloor(60000), 1);
+  assert.equal(getDurationMinutesFloor(119999), 1);
+  assert.equal(getDurationMinutesFloor(120000), 2);
+
+  assert.equal(formatSessionDurationJa(0), '0分');
+  assert.equal(formatSessionDurationJa(2000), '1分未満');
+  assert.equal(formatSessionDurationJa(59999), '1分未満');
+  assert.equal(formatSessionDurationJa(60000), '1分');
+  assert.equal(formatSessionDurationJa(119000), '1分');
+  assert.equal(formatDurationJa(59.9), '59分');
+
+  // Recorded session minutes match floored display
+  assert.equal(
+    getSessionDurationMin({
+      startedAt: '2026-12-26T10:00:00+09:00',
+      endedAt: '2026-12-26T10:00:02+09:00',
+      pausedMs: 0,
+    }),
+    0
+  );
+  assert.equal(
+    getSessionDurationMin({
+      startedAt: '2026-12-26T10:00:00+09:00',
+      endedAt: '2026-12-26T10:01:59+09:00',
+      pausedMs: 0,
+    }),
+    1
+  );
+});

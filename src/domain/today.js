@@ -1,0 +1,445 @@
+import { diffDays } from './daykey.js';
+import { computeReviewQueue } from './review.js';
+
+export function makeTargetKey(ref) {
+  if (!ref || !ref.type) return null;
+  if (ref.type === 'task' && ref.id) return `task:${ref.id}`;
+  if (ref.type === 'unit' && ref.id) return `unit:${ref.packId || ''}:${ref.id}`;
+  return null;
+}
+
+/**
+ * Compute session effective elapsed milliseconds from startedAt, endedAt, pausedMs.
+ */
+export function getSessionEffectiveMs(session) {
+  if (!session || session.deletedAt) return 0;
+  if (typeof session.durationMin === 'number' && !session.startedAt) {
+    return Math.max(0, Math.floor(session.durationMin) * 60000);
+  }
+  const start = new Date(session.startedAt).getTime();
+  const end = new Date(session.endedAt).getTime();
+  if (Number.isNaN(start) || Number.isNaN(end)) return 0;
+  return Math.max(0, end - start - (Number(session.pausedMs) || 0));
+}
+
+/**
+ * Compute session duration in whole floored minutes from startedAt, endedAt, pausedMs.
+ * Sessions under 1 minute return 0 so recorded minutes match displayed floored minutes.
+ */
+export function getSessionDurationMin(session) {
+  const effectiveMs = getSessionEffectiveMs(session);
+  if (effectiveMs <= 0) return 0;
+  return Math.floor(effectiveMs / 60000);
+}
+
+/**
+ * Compute the "前回ここまで" (Resume) card from latest session with nextStep whose target is not completed.
+ */
+export function computeResumeCard({ sessions = [], tasks = [], unitProgress = [], pack = null }) {
+  const validSessions = sessions
+    .filter((s) => s && !s.deletedAt)
+    .slice()
+    .sort((a, b) => {
+      const ta = new Date(a.endedAt || a.createdAt || 0).getTime();
+      const tb = new Date(b.endedAt || b.createdAt || 0).getTime();
+      return tb - ta;
+    });
+
+  const latest = validSessions[0];
+  if (!latest) return null;
+
+  const nextStep = typeof latest.nextStep === 'string' ? latest.nextStep.trim() : '';
+  if (!nextStep) return null;
+
+  const ref = latest.ref;
+  if (!ref || (ref.type !== 'unit' && ref.type !== 'task')) return null;
+
+  if (ref.type === 'task') {
+    const task = tasks.find((tk) => tk && !tk.deletedAt && tk.id === ref.id);
+    if (!task || task.status === 'done') return null;
+    return {
+      session: latest,
+      trackId: task.trackId || latest.trackId || 'assignment',
+      ref,
+      targetKey: makeTargetKey(ref),
+      excludeId: task.id,
+      title: task.title,
+      position: latest.position || task.position || null,
+      nextStep,
+      endedAt: latest.endedAt || latest.createdAt,
+      task,
+    };
+  }
+
+  if (ref.type === 'unit') {
+    const progressId = `${ref.packId}:${ref.id}`;
+    const up = unitProgress.find(
+      (u) => u && !u.deletedAt && (u.id === progressId || (u.packId === ref.packId && u.unitId === ref.id))
+    );
+    if (up && up.status === 'mastered') return null;
+    const unit = pack?.units?.find((u) => u.id === ref.id) || null;
+    const title = unit?.title || ref.title || ref.id;
+    return {
+      session: latest,
+      trackId: latest.trackId || 'exam',
+      ref,
+      targetKey: makeTargetKey(ref),
+      excludeId: progressId,
+      title,
+      position: latest.position || null,
+      nextStep,
+      endedAt: latest.endedAt || latest.createdAt,
+      unit,
+      unitProgress: up || null,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Compute Today's list (up to 5 items: assignment 2, exam 2, research 1).
+ * Never persisted; always calculated fresh from tasks, unitProgress, pack, dayLog, settings.
+ * Rules (Design 1-1):
+ * - Do NOT backfill empty track slots with items from other tracks.
+ * - Do NOT duplicate the item currently shown in the Resume card.
+ * - Exclude items in dayLog.hidden or dayLog.deferred for today.
+ */
+export function computeTodayList({
+  tasks = [],
+  unitProgress = [],
+  pack = null,
+  dayLog = null,
+  settings = {},
+  todayKey,
+  resumeCard = null,
+}) {
+  const quota = {
+    assignment: settings?.slotQuota?.assignment ?? 2,
+    exam: settings?.slotQuota?.exam ?? 2,
+    research: settings?.slotQuota?.research ?? 1,
+  };
+  const maxSlots = quota.assignment + quota.exam + quota.research;
+
+  const excluded = new Set();
+  for (const id of dayLog?.hidden || []) excluded.add(id);
+  for (const id of dayLog?.deferred || []) excluded.add(id);
+  if (resumeCard?.targetKey) excluded.add(resumeCard.targetKey);
+  if (resumeCard?.excludeId) excluded.add(resumeCard.excludeId);
+  if (resumeCard?.ref?.id) excluded.add(resumeCard.ref.id);
+
+  // Build today's completed items (stay dimmed at bottom of Today list, consume slot quota so no backfill)
+  const taskById = new Map();
+  for (const tk of tasks || []) {
+    if (tk && !tk.deletedAt) taskById.set(tk.id, tk);
+  }
+  const unitById = new Map((pack?.units || []).map((u) => [u.id, u]));
+  const progressByKey = new Map();
+  for (const up of unitProgress || []) {
+    if (!up || up.deletedAt) continue;
+    progressByKey.set(up.id, up);
+    progressByKey.set(`${up.packId}:${up.unitId}`, up);
+  }
+
+  const completedItems = [];
+  const completedCountBySlot = { assignment: 0, exam: 0, research: 0 };
+  const seenCompletedIds = new Set();
+
+  for (const entry of dayLog?.completedToday || []) {
+    if (!entry || !entry.ref || !entry.ref.type) continue;
+    const itemId = entry.itemId || makeTargetKey(entry.ref);
+    if (!itemId || seenCompletedIds.has(itemId)) continue;
+
+    if (entry.ref.type === 'task') {
+      const tk = taskById.get(entry.ref.id);
+      if (!tk || tk.status !== 'done') continue;
+      const slot = entry.slot || (tk.trackId === 'research' ? 'research' : 'assignment');
+      seenCompletedIds.add(itemId);
+      excluded.add(tk.id);
+      excluded.add(`task:${tk.id}`);
+      if (slot in completedCountBySlot) completedCountBySlot[slot] += 1;
+      completedItems.push({
+        itemId: `task:${tk.id}`,
+        excludeId: tk.id,
+        slot,
+        trackId: tk.trackId,
+        ref: { type: 'task', id: tk.id },
+        title: entry.title || (tk.trackId === 'research' && tk.nextStep?.trim() ? tk.nextStep.trim() : tk.title),
+        subtitle: entry.subtitle ?? (tk.trackId === 'research' && tk.nextStep?.trim() ? tk.title : null),
+        isReview: false,
+        badge: null,
+        daysLeft: null,
+        dueOn: tk.dueOn || null,
+        task: tk,
+        isCompletedToday: true,
+        completedEntry: entry,
+      });
+    } else if (entry.ref.type === 'unit') {
+      const progressId = `${entry.ref.packId}:${entry.ref.id}`;
+      const up = progressByKey.get(progressId) || null;
+      if (!up || up.status === 'untouched') continue;
+      const unit = unitById.get(entry.ref.id) || null;
+      seenCompletedIds.add(itemId);
+      excluded.add(itemId);
+      excluded.add(progressId);
+      excluded.add(entry.ref.id);
+      completedCountBySlot.exam += 1;
+      completedItems.push({
+        itemId,
+        excludeId: progressId,
+        slot: 'exam',
+        trackId: 'exam',
+        ref: { type: 'unit', id: entry.ref.id, packId: entry.ref.packId },
+        title: unit?.title || entry.title || entry.ref.id,
+        subtitle: null,
+        isReview: Boolean(entry.isReview),
+        badge: null,
+        daysLeft: null,
+        dueOn: null,
+        unit,
+        unitProgress: up,
+        isCompletedToday: true,
+        completedEntry: entry,
+      });
+    }
+  }
+
+  const remainingQuota = {
+    assignment: Math.max(0, quota.assignment - completedCountBySlot.assignment),
+    exam: Math.max(0, quota.exam - completedCountBySlot.exam),
+    research: Math.max(0, quota.research - completedCountBySlot.research),
+  };
+
+  const items = [];
+
+  // 1. Deadline slot (assignment)
+  if (remainingQuota.assignment > 0) {
+    const openAssignments = tasks
+      .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.trackId === 'assignment')
+      .filter((tk) => !excluded.has(tk.id) && !excluded.has(`task:${tk.id}`))
+      .slice()
+      .sort((a, b) => {
+        const hasA = Boolean(a.dueOn);
+        const hasB = Boolean(b.dueOn);
+        if (hasA && !hasB) return -1;
+        if (!hasA && hasB) return 1;
+        if (hasA && hasB && a.dueOn !== b.dueOn) {
+          return a.dueOn < b.dueOn ? -1 : 1;
+        }
+        const ca = a.createdAt || '';
+        const cb = b.createdAt || '';
+        return ca < cb ? -1 : ca > cb ? 1 : 0;
+      });
+
+    for (const tk of openAssignments.slice(0, remainingQuota.assignment)) {
+      let badge = null;
+      let daysLeft = null;
+      if (tk.dueOn) {
+        const diff = diffDays(todayKey, tk.dueOn);
+        if (diff < 0) badge = 'overdue';
+        else if (diff === 0) badge = 'dueToday';
+        else daysLeft = diff;
+      }
+      items.push({
+        itemId: `task:${tk.id}`,
+        excludeId: tk.id,
+        slot: 'assignment',
+        trackId: 'assignment',
+        ref: { type: 'task', id: tk.id },
+        title: tk.title,
+        badge,
+        daysLeft,
+        dueOn: tk.dueOn || null,
+        task: tk,
+      });
+    }
+  }
+
+  // 2. Exam slot (due review queue first -> next planned unit from pack)
+  if (remainingQuota.exam > 0 && pack && Array.isArray(pack.units)) {
+    const progressByUnit = new Map();
+    for (const up of unitProgress) {
+      if (!up || up.deletedAt) continue;
+      if (up.packId === pack.packId) {
+        progressByUnit.set(up.unitId, up);
+      }
+    }
+
+    const pickedUnitIds = new Set();
+    const reviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId);
+    const unitMap = new Map(pack.units.map((u) => [u.id, u]));
+
+    // 2a. Due reviews (oldest dueOn first)
+    for (const rq of reviewQueue) {
+      if (pickedUnitIds.size >= remainingQuota.exam) break;
+      const unit = unitMap.get(rq.unitId);
+      if (!unit) continue;
+      const targetKey = `unit:${pack.packId}:${unit.id}`;
+      const progressId = `${pack.packId}:${unit.id}`;
+      if (excluded.has(targetKey) || excluded.has(progressId) || excluded.has(unit.id)) continue;
+
+      pickedUnitIds.add(unit.id);
+      const badge = rq.dueOn < todayKey ? 'overdue' : 'dueToday';
+      items.push({
+        itemId: targetKey,
+        excludeId: progressId,
+        slot: 'exam',
+        trackId: 'exam',
+        ref: { type: 'unit', id: unit.id, packId: pack.packId },
+        title: unit.title,
+        isReview: true,
+        badge,
+        dueOn: rq.dueOn,
+        unit,
+        unitProgress: progressByUnit.get(unit.id) || null,
+      });
+    }
+
+    // 2b. Planned next units (untouched or learning, ordered by subject index then order asc)
+    if (pickedUnitIds.size < remainingQuota.exam) {
+      const subjectOrder = new Map((pack.subjects || []).map((s, idx) => [s.id, idx]));
+      const candidates = pack.units
+        .filter((unit) => {
+          if (pickedUnitIds.has(unit.id)) return false;
+          const targetKey = `unit:${pack.packId}:${unit.id}`;
+          const progressId = `${pack.packId}:${unit.id}`;
+          if (excluded.has(targetKey) || excluded.has(progressId) || excluded.has(unit.id)) return false;
+          const up = progressByUnit.get(unit.id);
+          const status = up?.status || 'untouched';
+          return status === 'untouched' || status === 'learning';
+        })
+        .slice()
+        .sort((a, b) => {
+          const sa = subjectOrder.get(a.subject) ?? 99;
+          const sb = subjectOrder.get(b.subject) ?? 99;
+          if (sa !== sb) return sa - sb;
+          return (a.order ?? 0) - (b.order ?? 0);
+        });
+
+      const remaining = remainingQuota.exam - pickedUnitIds.size;
+      for (const unit of candidates.slice(0, remaining)) {
+        const targetKey = `unit:${pack.packId}:${unit.id}`;
+        const progressId = `${pack.packId}:${unit.id}`;
+        pickedUnitIds.add(unit.id);
+        items.push({
+          itemId: targetKey,
+          excludeId: progressId,
+          slot: 'exam',
+          trackId: 'exam',
+          ref: { type: 'unit', id: unit.id, packId: pack.packId },
+          title: unit.title,
+          isReview: false,
+          badge: null,
+          dueOn: null,
+          unit,
+          unitProgress: progressByUnit.get(unit.id) || null,
+        });
+      }
+    }
+  }
+
+  // 3. Research slot (most recently updated open research task -> its nextStep)
+  if (remainingQuota.research > 0) {
+    const openResearch = tasks
+      .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.trackId === 'research')
+      .filter((tk) => !excluded.has(tk.id) && !excluded.has(`task:${tk.id}`))
+      .slice()
+      .sort((a, b) => {
+        const ua = a.updatedAt || a.createdAt || '';
+        const ub = b.updatedAt || b.createdAt || '';
+        return ub > ua ? 1 : ub < ua ? -1 : 0;
+      });
+
+    for (const tk of openResearch.slice(0, remainingQuota.research)) {
+      items.push({
+        itemId: `task:${tk.id}`,
+        excludeId: tk.id,
+        slot: 'research',
+        trackId: 'research',
+        ref: { type: 'task', id: tk.id },
+        title: (tk.nextStep && tk.nextStep.trim()) || tk.title,
+        subtitle: tk.nextStep && tk.nextStep.trim() ? tk.title : null,
+        badge: null,
+        daysLeft: null,
+        dueOn: tk.dueOn || null,
+        task: tk,
+      });
+    }
+  }
+
+  return {
+    items,
+    completedItems,
+    maxSlots,
+  };
+}
+
+/**
+ * Count incomplete assignment tasks due within 48 hours (diffDays <= 2, including overdue)
+ * that are NOT currently shown in Today's assignment slot (or Resume card).
+ */
+export function computeUrgentDeadlineOverflow({
+  tasks = [],
+  displayedItems = [],
+  todayKey,
+  resumeCard = null,
+}) {
+  if (!todayKey) return 0;
+  const shownIds = new Set();
+  for (const item of displayedItems || []) {
+    if (item?.slot === 'assignment' && item?.ref?.type === 'task' && item?.ref?.id) {
+      shownIds.add(item.ref.id);
+    }
+  }
+  if (resumeCard?.ref?.type === 'task' && resumeCard?.task?.trackId === 'assignment') {
+    shownIds.add(resumeCard.ref.id);
+  }
+
+  let overflow = 0;
+  for (const tk of tasks || []) {
+    if (!tk || tk.deletedAt || tk.status === 'done') continue;
+    if (tk.trackId !== 'assignment' || !tk.dueOn) continue;
+    const diff = diffDays(todayKey, tk.dueOn);
+    if (diff <= 2 && !shownIds.has(tk.id)) {
+      overflow += 1;
+    }
+  }
+  return overflow;
+}
+
+/**
+ * Compute today's total study minutes and breakdown by trackId.
+ */
+export function computeTodayTotals({ sessions = [], todayKey }) {
+  const byTrack = { exam: 0, research: 0, assignment: 0 };
+  let totalMin = 0;
+  let count = 0;
+
+  for (const s of sessions) {
+    if (!s || s.deletedAt) continue;
+    if (s.dayKey !== todayKey) continue;
+    const min = getSessionDurationMin(s);
+    totalMin += min;
+    count += 1;
+    if (s.trackId && Object.prototype.hasOwnProperty.call(byTrack, s.trackId)) {
+      byTrack[s.trackId] += min;
+    }
+  }
+
+  return { totalMin, byTrack, count };
+}
+
+/**
+ * Compute upcoming deadlines for iPad regular/wide right column (up to limit).
+ */
+export function computeUpcomingDeadlines({ tasks = [], todayKey, limit = 3 }) {
+  return tasks
+    .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.dueOn)
+    .slice()
+    .sort((a, b) => (a.dueOn < b.dueOn ? -1 : a.dueOn > b.dueOn ? 1 : 0))
+    .slice(0, limit)
+    .map((tk) => ({
+      task: tk,
+      diff: diffDays(todayKey, tk.dueOn),
+    }));
+}
