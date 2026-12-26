@@ -1,8 +1,8 @@
 import { sanitizeAllowedHref } from '../content/loader.js';
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 
-export const COLLECTIONS = ['tasks', 'sessions', 'unitProgress', 'dayLogs'];
+export const COLLECTIONS = ['tasks', 'sessions', 'unitProgress', 'dayLogs', 'todos'];
 
 function toTimestamp(iso) {
   if (!iso) return 0;
@@ -99,19 +99,15 @@ export function mergeSettings(existing, incoming) {
  * stripping disallowed link schemes (only https: and obsidian: are retained).
  */
 export function migrateData(payload) {
-  const version = payload?.meta?.schemaVersion ?? payload?.schemaVersion ?? 1;
   const result = {
     meta: { ...(payload?.meta || {}), schemaVersion: CURRENT_SCHEMA_VERSION },
     tasks: Array.isArray(payload?.tasks) ? payload.tasks.map(sanitizeTaskLinks) : [],
     sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
     unitProgress: Array.isArray(payload?.unitProgress) ? payload.unitProgress : [],
     dayLogs: Array.isArray(payload?.dayLogs) ? payload.dayLogs : [],
+    todos: Array.isArray(payload?.todos) ? payload.todos : [],
     settings: sanitizeSettingsLinks(payload?.settings || null),
   };
-
-  if (version < 1) {
-    result.meta.schemaVersion = 1;
-  }
 
   return result;
 }

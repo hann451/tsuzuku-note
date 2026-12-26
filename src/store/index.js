@@ -56,6 +56,7 @@ export function createStore(adapter = createLocalAdapter()) {
         sessions: adapter.readCollectionSync('sessions'),
         unitProgress: adapter.readCollectionSync('unitProgress'),
         dayLogs: adapter.readCollectionSync('dayLogs'),
+        todos: adapter.readCollectionSync('todos'),
         settings: adapter.readSettingsSync(),
         meta: adapter.readMetaSync(),
         activeSession: adapter.readActiveSessionSync(),
@@ -86,8 +87,11 @@ export function createStore(adapter = createLocalAdapter()) {
       const nowIso = formatLocalISO(new Date());
       const records = adapter.readCollectionSync(col);
       const idx = records.findIndex((r) => r && r.id === record.id);
+      const deviceIdFallback =
+        col === 'todos' ? adapter.readMetaSync()?.deviceId ?? null : undefined;
       const next = {
         userId: USER_ID,
+        ...(col === 'todos' ? { deviceId: deviceIdFallback } : {}),
         ...record,
         createdAt: record.createdAt || (idx >= 0 ? records[idx].createdAt : nowIso) || nowIso,
         updatedAt: record.updatedAt || nowIso,
@@ -215,6 +219,7 @@ export function createStore(adapter = createLocalAdapter()) {
         sessions: adapter.readCollectionSync('sessions'),
         unitProgress: adapter.readCollectionSync('unitProgress'),
         dayLogs: adapter.readCollectionSync('dayLogs'),
+        todos: adapter.readCollectionSync('todos'),
         settings: adapter.readSettingsSync(),
       };
     },

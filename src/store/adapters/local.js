@@ -86,6 +86,12 @@ export function createLocalAdapter({ storage = null, navigatorObj = null } = {})
         createdAt: formatLocalISO(new Date()),
       };
       writeJSON('meta', meta);
+    } else if ((meta.schemaVersion ?? 1) < CURRENT_SCHEMA_VERSION) {
+      meta = {
+        ...meta,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+      };
+      writeJSON('meta', meta);
     }
     return meta;
   }

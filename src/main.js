@@ -11,7 +11,7 @@ import { initPressFeedback } from './ui/press.js';
 import { showToast } from './ui/components/toast.js';
 import { renderKitScreen } from './ui/screens/kit.js';
 import { renderMapScreen } from './ui/screens/map.js';
-import { renderPlanScreen } from './ui/screens/plan.js';
+import { renderPlanScreen, setPlanActiveSegment } from './ui/screens/plan.js';
 import { renderRecordScreen } from './ui/screens/record.js';
 import { openStaleSessionSheet, renderSessionScreen } from './ui/screens/session.js';
 import { renderSettingsScreen } from './ui/screens/settings.js';
@@ -250,6 +250,10 @@ function renderRoute(route) {
       onApplySwUpdate: applySwUpdate,
       onStartSession: startSession,
       onNavigate: (path) => navigate(path),
+      onOpenPlanSegment: (seg) => {
+        setPlanActiveSegment(seg);
+        navigate('/plan');
+      },
       onClearDemo: async () => {
         await clearDemoData(store);
         showToast(t('today.toastDemoCleared'));

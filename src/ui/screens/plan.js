@@ -17,10 +17,17 @@ import { createRow } from '../components/row.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
-import { openAddTaskSheet } from './today.js';
+import { openAddTaskSheet, openTodoEditSheet } from './today.js';
 
 let activeSegment = 'assignment';
 let selectedTaskId = null;
+
+export function setPlanActiveSegment(segment) {
+  if (segment === 'assignment' || segment === 'research') {
+    activeSegment = segment;
+    selectedTaskId = null;
+  }
+}
 
 function isSplitLayout() {
   return globalThis.matchMedia?.('(min-width: 600px)')?.matches ?? false;
@@ -304,7 +311,7 @@ export function renderPlanScreen(
   { store, onStartSession, onRefresh }
 ) {
   const snap = store.snapshot();
-  const { tasks, settings } = snap;
+  const { tasks, todos = [], settings } = snap;
   const dayStartHour = settings?.dayStartHour ?? 4;
   const todayKey = getDayKey(new Date(), dayStartHour);
 
@@ -535,6 +542,68 @@ export function renderPlanScreen(
     }
 
     renderCompletedDetails(assignmentGroups.completed);
+
+    // Collapsible Todo list below assignments segment (optional convenience view)
+    const activeTodos = (todos || [])
+      .filter((td) => td && !td.deletedAt)
+      .slice()
+      .sort((a, b) => {
+        if (Boolean(a.done) !== Boolean(b.done)) return a.done ? 1 : -1;
+        const ca = a.createdAt || '';
+        const cb = b.createdAt || '';
+        return cb > ca ? 1 : cb < ca ? -1 : 0;
+      });
+    const openTodoCount = activeTodos.filter((td) => !td.done).length;
+    if (activeTodos.length > 0) {
+      const todoDetails = document.createElement('details');
+      todoDetails.className = 'collapse-details section-block';
+      const todoSummary = document.createElement('summary');
+      todoSummary.className = 'collapse-summary pressable';
+      todoSummary.textContent = t('plan.todoSummary', { count: openTodoCount });
+      todoDetails.appendChild(todoSummary);
+
+      const todoUl = document.createElement('ul');
+      todoUl.className = 'row-list';
+      for (const td of activeTodos) {
+        todoUl.appendChild(
+          createRow({
+            title: td.title,
+            subtitle: td.memo || null,
+            trackId: null,
+            checked: Boolean(td.done),
+            showChevron: true,
+            checkAriaLabel: td.done
+              ? t('today.uncheckAria', { title: td.title })
+              : t('today.checkAria', { title: td.title }),
+            onClick: () => {
+              openTodoEditSheet({ todo: td, store, onRefresh });
+            },
+            onCheck: async () => {
+              const prev = { ...td };
+              const nowIso = formatLocalISO(new Date());
+              const nextDone = !td.done;
+              await store.put('todos', {
+                ...prev,
+                done: nextDone,
+                doneAt: nextDone ? nowIso : null,
+                updatedAt: nowIso,
+              });
+              onRefresh();
+              showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
+                actionLabel: t('today.toastUndo'),
+                durationMs: 4000,
+                onAction: async () => {
+                  await store.put('todos', { ...prev, updatedAt: formatLocalISO(new Date()) });
+                  onRefresh();
+                },
+              });
+            },
+          })
+        );
+      }
+      todoDetails.appendChild(todoUl);
+      listPane.appendChild(todoDetails);
+    }
   } else {
     if (researchLists.open.length === 0) {
       const card = document.createElement('div');

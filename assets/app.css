@@ -1169,40 +1169,281 @@ body.has-minibar .shell-main {
   text-align: left;
 }
 
+.today-resume-wrap {
+  margin-bottom: var(--s-4);
+}
+
 .today-grid {
   display: grid;
   grid-template-columns: 1fr;
-  gap: var(--s-6);
+  gap: var(--s-4);
   align-items: start;
 }
 
-.today-side {
-  display: none;
+.today-col-left,
+.today-col-right,
+.today-bottom-group {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.today-bottom-group--standalone {
+  margin-top: var(--s-4);
+  max-width: 560px;
 }
 
 @media (min-width: 600px) {
-  .today-grid {
-    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
-    gap: var(--s-6);
+  .today-resume-wrap {
+    margin-bottom: var(--s-6);
+    max-width: 1080px;
   }
 
-  .today-side {
-    display: flex;
-    flex-direction: column;
+  .today-grid {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
     gap: var(--s-6);
+    max-width: 1080px;
+  }
+
+  .today-col-left {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .today-col-right {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .today-bottom-group {
+    grid-column: 1;
+    grid-row: 2;
   }
 }
 
 @media (min-width: 1024px) {
   .today-grid {
     gap: var(--s-8);
-    max-width: 1080px;
   }
 }
 
 .today-primary {
   display: flex;
   flex-direction: column;
+}
+
+/* Inline Todo quick-add form (strict monochrome, 17px input, >=44px tap) */
+.todo-add-form {
+  background-color: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  overflow: hidden;
+  margin-bottom: var(--s-3);
+}
+
+.todo-add-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 4px 4px 4px var(--s-3);
+}
+
+.todo-add-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-body);
+  line-height: var(--lh-body);
+}
+
+.todo-add-input:focus,
+.todo-memo-input:focus {
+  outline: none;
+}
+
+.todo-add-form:focus-within {
+  border-color: var(--ink);
+}
+
+.todo-add-submit {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+.todo-memo-row {
+  border-top: 1px solid var(--line);
+  padding: 0 var(--s-3);
+}
+
+.todo-memo-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: var(--text-body);
+  line-height: var(--lh-body);
+}
+
+.todo-memo-textarea {
+  resize: vertical;
+  min-height: 92px;
+}
+
+.today-sublist {
+  margin-top: var(--s-2);
+}
+
+.subsection-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-top: var(--s-4);
+  margin-bottom: 6px;
+}
+
+.subsection-title {
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+/* Compact 1-line empty section row */
+.section-empty-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 52px;
+  padding: var(--s-2) var(--s-3) var(--s-2) var(--s-4);
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+}
+
+.section-empty-text {
+  font-size: var(--text-subhead);
+  line-height: var(--lh-subhead);
+  color: var(--ink-2);
+  min-width: 0;
+}
+
+/* Single-line section navigation link (Unit Map / Plan) */
+.section-nav-link {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--s-1);
+  margin-top: var(--s-1);
+  border-radius: var(--r-chip);
+  font-size: var(--text-subhead);
+  line-height: var(--lh-subhead);
+  font-weight: 500;
+  color: var(--ink-2);
+  text-align: left;
+}
+
+.section-nav-link.is-pressed {
+  background-color: var(--surface-press);
+}
+
+/* Action Row for Exam Units & Research Themes (with Start button + external links) */
+.action-row {
+  display: flex;
+  flex-direction: column;
+  background-color: var(--surface);
+}
+
+.action-row + .action-row,
+.action-row + .row-item,
+.row-item + .action-row {
+  border-top: 1px solid var(--line);
+}
+
+.action-row-top {
+  display: flex;
+  align-items: center;
+  min-height: 56px;
+  padding-right: var(--s-3);
+  gap: var(--s-2);
+}
+
+.action-row-top--no-check {
+  padding-left: var(--s-1);
+}
+
+.action-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  padding: var(--s-3) var(--s-1) var(--s-3) 0;
+  text-align: left;
+  min-height: 56px;
+}
+
+.action-row-body--no-check {
+  padding-left: var(--s-3);
+}
+
+.action-row-icon {
+  display: inline-flex;
+  align-items: center;
+  height: var(--lh-headline);
+  flex-shrink: 0;
+  color: var(--ink);
+}
+
+.action-row-badge-sub {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.action-start-btn {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  gap: 5px;
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+}
+
+.action-row-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  padding: 0 var(--s-3) var(--s-3) 52px;
+}
+
+.action-row-links--no-check {
+  padding-left: var(--s-4);
+}
+
+.action-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--line);
+  background-color: var(--bg);
+  color: var(--ink);
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .section-block + .section-block {

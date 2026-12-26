@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeRecords } from '../src/store/migrate.js';
+import { CURRENT_SCHEMA_VERSION, mergeRecords, migrateData } from '../src/store/migrate.js';
+import { buildExportPayload, validateExportPayload } from '../src/domain/export.js';
 import { createLocalAdapter, keyFor } from '../src/store/adapters/local.js';
 import { createStore } from '../src/store/index.js';
 
@@ -128,4 +129,138 @@ test('store: localStorage key format sp:v1:local:* + persist() + export/import m
   const activeB = await storeB.list('tasks');
   assert.equal(activeB.length, 1);
   assert.equal(activeB[0].id, 't_keep');
+});
+
+test('migrateData and localAdapter: v1 payload upgrades to schemaVersion 2 with empty todos array', async () => {
+  const v1Payload = {
+    meta: { schemaVersion: 1, deviceId: 'd_old' },
+    tasks: [{ id: 't_1', trackId: 'assignment', title: '既存課題', status: 'open' }],
+    sessions: [],
+    unitProgress: [],
+    dayLogs: [],
+    settings: { slotQuota: { assignment: 2, exam: 2, research: 1 } },
+  };
+  const migrated = migrateData(v1Payload);
+  assert.equal(migrated.meta.schemaVersion, CURRENT_SCHEMA_VERSION);
+  assert.equal(CURRENT_SCHEMA_VERSION, 2);
+  assert.deepEqual(migrated.todos, []);
+  // Existing slotQuota must remain intact
+  assert.deepEqual(migrated.settings.slotQuota, { assignment: 2, exam: 2, research: 1 });
+
+  // Local storage migration on init()
+  const storage = createMockStorage();
+  storage.setItem(
+    keyFor('meta'),
+    JSON.stringify({ schemaVersion: 1, userId: 'local', deviceId: 'd_legacy' })
+  );
+  const store = createStore(createLocalAdapter({ storage }));
+  await store.init();
+  assert.equal((await store.getMeta()).schemaVersion, 2);
+  assert.deepEqual(await store.list('todos'), []);
+  assert.ok(storage.map.has(keyFor('todos')));
+});
+
+test('todos merge/replace and export/import: newer updatedAt wins and tombstones prevent resurrection', async () => {
+  const storeA = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await storeA.init();
+
+  const added = await storeA.put('todos', {
+    id: 'td_1',
+    title: '端末AのTodo（新しい）',
+    memo: '詳細メモA',
+    done: true,
+    doneAt: '2026-12-26T12:00:00+09:00',
+    createdAt: '2026-12-26T09:00:00+09:00',
+    updatedAt: '2026-12-26T12:00:00+09:00',
+  });
+  assert.ok(added.deviceId);
+  assert.equal(added.userId, 'local');
+
+  await storeA.put('todos', {
+    id: 'td_del',
+    title: '削除されるTodo',
+    memo: null,
+    done: false,
+    doneAt: null,
+    createdAt: '2026-12-26T09:00:00+09:00',
+    updatedAt: '2026-12-26T09:00:00+09:00',
+  });
+  await storeA.remove('todos', 'td_del');
+
+  const exported = await storeA.exportAll();
+  assert.equal(exported.meta.schemaVersion, 2);
+  assert.equal(exported.todos.length, 2);
+  assert.ok(exported.todos.find((r) => r.id === 'td_del')?.deletedAt);
+
+  // buildExportPayload and validateExportPayload support todos-only payloads
+  const built = buildExportPayload(storeA.snapshot(), '2026-12-26T13:00:00+09:00');
+  assert.equal(built.todos.length, 2);
+  assert.doesNotThrow(() => validateExportPayload({ todos: built.todos }));
+
+  // Device B has older td_1, older active td_del, and its own td_b_only
+  const storeB = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await storeB.init();
+  await storeB.put('todos', {
+    id: 'td_1',
+    title: '端末Bの古いTodo',
+    memo: null,
+    done: false,
+    doneAt: null,
+    createdAt: '2026-12-26T09:00:00+09:00',
+    updatedAt: '2026-12-26T10:00:00+09:00',
+  });
+  await storeB.put('todos', {
+    id: 'td_del',
+    title: '削除されるTodo',
+    memo: null,
+    done: false,
+    doneAt: null,
+    createdAt: '2026-12-26T09:00:00+09:00',
+    updatedAt: '2026-12-25T10:00:00+09:00',
+  });
+  await storeB.put('todos', {
+    id: 'td_b_only',
+    title: '端末BだけのTodo',
+    memo: 'ローカルメモ',
+    done: false,
+    doneAt: null,
+    createdAt: '2026-12-26T11:00:00+09:00',
+    updatedAt: '2026-12-26T11:00:00+09:00',
+  });
+
+  await storeB.importAll(exported, 'merge');
+  const mergedTodos = await storeB.list('todos');
+  const byId = new Map(mergedTodos.map((r) => [r.id, r]));
+  assert.equal(mergedTodos.length, 2);
+  assert.equal(byId.get('td_1').title, '端末AのTodo（新しい）');
+  assert.equal(byId.get('td_1').memo, '詳細メモA');
+  assert.equal(byId.get('td_1').done, true);
+  assert.ok(!byId.has('td_del'), 'Tombstone must prevent deleted todo from resurrecting');
+  assert.equal(byId.get('td_b_only').title, '端末BだけのTodo');
+
+  // Replace mode overwrites todos completely
+  await storeB.importAll(
+    {
+      meta: { schemaVersion: 2 },
+      tasks: [],
+      sessions: [],
+      unitProgress: [],
+      dayLogs: [],
+      todos: [
+        {
+          id: 'td_rep',
+          title: '置換Todo',
+          memo: null,
+          done: false,
+          doneAt: null,
+          createdAt: '2026-12-26T14:00:00+09:00',
+          updatedAt: '2026-12-26T14:00:00+09:00',
+          deletedAt: null,
+        },
+      ],
+    },
+    'replace'
+  );
+  const replaced = await storeB.list('todos');
+  assert.deepEqual(replaced.map((r) => r.id), ['td_rep']);
 });

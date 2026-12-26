@@ -46,8 +46,11 @@ test('P0-1: demo records carry demo:true and clearDemoData soft-deletes ONLY dem
   const demoProgress = await store.list('unitProgress');
   assert.ok(demoProgress.length > 0);
   assert.ok(demoProgress.every((u) => u.demo === true));
+  const demoTodos = await store.list('todos');
+  assert.equal(demoTodos.length, 2);
+  assert.ok(demoTodos.every((td) => td.demo === true));
 
-  // User adds their own task while demo is active
+  // User adds their own task and todo while demo is active
   await store.put('tasks', {
     id: 't_user_01',
     trackId: 'assignment',
@@ -55,8 +58,15 @@ test('P0-1: demo records carry demo:true and clearDemoData soft-deletes ONLY dem
     status: 'open',
     dueOn: '2026-12-28',
   });
+  await store.put('todos', {
+    id: 'td_user_01',
+    title: '自分のTodo',
+    memo: '消されないこと',
+    done: false,
+    doneAt: null,
+  });
 
-  // Clear demo data -> only demo records get deletedAt tombstones; user task survives
+  // Clear demo data -> only demo records get deletedAt tombstones; user task and todo survive
   await clearDemoData(store);
 
   const meta = await store.getMeta();
@@ -65,6 +75,12 @@ test('P0-1: demo records carry demo:true and clearDemoData soft-deletes ONLY dem
 
   const activeTasks = await store.list('tasks');
   assert.deepEqual(activeTasks.map((tk) => tk.id), ['t_user_01']);
+  const activeTodos = await store.list('todos');
+  assert.deepEqual(activeTodos.map((td) => td.id), ['td_user_01']);
+  const allTodos = await store.list('todos', { includeDeleted: true });
+  const deletedDemoTodos = allTodos.filter((td) => td.demo === true);
+  assert.equal(deletedDemoTodos.length, 2);
+  assert.ok(deletedDemoTodos.every((td) => Boolean(td.deletedAt)));
 
   // Tombstones exist for demo records (soft-deleted, not physically wiped)
   const allTasks = await store.list('tasks', { includeDeleted: true });

@@ -2,9 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveMapTabLabel } from '../src/content/loader.js';
 import {
+  ASSIGNMENT_SECTION_LIMIT,
   computeResumeCard,
   computeTodayList,
+  computeTodaySections,
   computeUrgentDeadlineOverflow,
+  EXAM_SECTION_LIMIT,
+  TODO_VISIBLE_LIMIT,
 } from '../src/domain/today.js';
 
 const samplePack = {
@@ -298,4 +302,167 @@ test('resolveMapTabLabel: uses pack.tabLabel and falls back to 単元', () => {
   assert.equal(resolveMapTabLabel({ tabLabel: 'サンプル試験' }, {}), 'サンプル試験');
   assert.equal(resolveMapTabLabel({ shortName: '省略名のみ' }, {}), '単元');
   assert.equal(resolveMapTabLabel(null, {}), '単元');
+});
+
+test('computeTodaySections: splits Todo+Assignments (max 5 + overflow), Exam (max 3), Research (all)', () => {
+  const todayKey = '2026-12-26';
+  const tasks = [
+    { id: 't_over', trackId: 'assignment', title: '期限切れ課題', dueOn: '2026-12-25', status: 'open', createdAt: '2026-12-20T10:00:00+09:00' },
+    { id: 't_1', trackId: 'assignment', title: '課題1', dueOn: '2026-12-26', status: 'open', createdAt: '2026-12-20T11:00:00+09:00' },
+    { id: 't_2', trackId: 'assignment', title: '課題2', dueOn: '2026-12-27', status: 'open', createdAt: '2026-12-20T12:00:00+09:00' },
+    { id: 't_3', trackId: 'assignment', title: '課題3', dueOn: '2026-12-28', status: 'open', createdAt: '2026-12-20T13:00:00+09:00' },
+    { id: 't_4', trackId: 'assignment', title: '課題4', dueOn: '2026-12-29', status: 'open', createdAt: '2026-12-20T14:00:00+09:00' },
+    { id: 't_5', trackId: 'assignment', title: '課題5（6件目・締切あり）', dueOn: '2026-12-30', status: 'open', createdAt: '2026-12-20T15:00:00+09:00' },
+    { id: 't_6', trackId: 'assignment', title: '課題6（7件目・締切あり）', dueOn: '2027-01-02', status: 'open', createdAt: '2026-12-20T16:00:00+09:00' },
+    { id: 't_nodue', trackId: 'assignment', title: '期限なし課題', dueOn: null, status: 'open', createdAt: '2026-12-20T17:00:00+09:00' },
+    { id: 'r_1', trackId: 'research', title: '研究テーマA', nextStep: '図2を作成', status: 'open', updatedAt: '2026-12-25T10:00:00+09:00' },
+    { id: 'r_2', trackId: 'research', title: '研究テーマB', nextStep: '先行研究を比較', status: 'open', updatedAt: '2026-12-26T10:00:00+09:00' },
+    { id: 'r_3', trackId: 'research', title: '研究テーマC', nextStep: null, status: 'open', updatedAt: '2026-12-24T10:00:00+09:00' },
+  ];
+
+  // 7 open todos + 1 done today + 1 done yesterday + 1 deleted
+  const todos = [
+    { id: 'td_1', title: 'Todo 1', memo: 'メモ1', done: false, doneAt: null, createdAt: '2026-12-26T05:00:00+09:00', deletedAt: null },
+    { id: 'td_2', title: 'Todo 2', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T06:00:00+09:00', deletedAt: null },
+    { id: 'td_3', title: 'Todo 3', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T07:00:00+09:00', deletedAt: null },
+    { id: 'td_4', title: 'Todo 4', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T08:00:00+09:00', deletedAt: null },
+    { id: 'td_5', title: 'Todo 5', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T09:00:00+09:00', deletedAt: null },
+    { id: 'td_6', title: 'Todo 6', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T10:00:00+09:00', deletedAt: null },
+    { id: 'td_7', title: 'Todo 7', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T11:00:00+09:00', deletedAt: null },
+    { id: 'td_done_today', title: '今日完了Todo', memo: null, done: true, doneAt: '2026-12-26T12:00:00+09:00', createdAt: '2026-12-25T10:00:00+09:00', deletedAt: null },
+    { id: 'td_done_yest', title: '昨日完了Todo', memo: null, done: true, doneAt: '2026-12-25T20:00:00+09:00', createdAt: '2026-12-24T10:00:00+09:00', deletedAt: null },
+    { id: 'td_deleted', title: '削除済みTodo', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T12:30:00+09:00', deletedAt: '2026-12-26T12:35:00+09:00' },
+  ];
+
+  const unitProgress = [
+    { id: 'sample-exam:u-3', packId: 'sample-exam', unitId: 'u-3', status: 'reviewing', review: { stage: 1, dueOn: '2026-12-25' } },
+  ];
+
+  // Legacy slotQuota {2, 2, 1} must NOT restrict new section limits (5 / 3 / all)
+  const sections = computeTodaySections({
+    tasks,
+    todos,
+    unitProgress,
+    pack: samplePack,
+    dayLog: null,
+    settings: { slotQuota: { assignment: 2, exam: 2, research: 1 }, dayStartHour: 4 },
+    todayKey,
+  });
+
+  // Section 1: Todo & Assignments
+  assert.equal(sections.todoAndAssignments.assignmentLimit, ASSIGNMENT_SECTION_LIMIT);
+  assert.equal(sections.todoAndAssignments.assignments.length, 5);
+  assert.deepEqual(
+    sections.todoAndAssignments.assignments.map((i) => i.ref.id),
+    ['t_over', 't_1', 't_2', 't_3', 't_4']
+  );
+  assert.equal(sections.todoAndAssignments.assignments[0].badge, 'overdue');
+  assert.equal(sections.todoAndAssignments.assignments[1].badge, 'dueToday');
+  assert.equal(sections.todoAndAssignments.otherDeadlineCount, 2);
+  assert.equal(sections.todoAndAssignments.otherAssignmentCount, 3);
+
+  assert.equal(sections.todoAndAssignments.openTodos.length, 7);
+  assert.equal(sections.todoAndAssignments.visibleTodos.length, TODO_VISIBLE_LIMIT);
+  assert.equal(sections.todoAndAssignments.overflowTodos.length, 2);
+  assert.equal(sections.todoAndAssignments.visibleTodos[0].id, 'td_7');
+  assert.deepEqual(
+    sections.todoAndAssignments.completedTodos.map((td) => td.id),
+    ['td_done_today']
+  );
+
+  // Section 2: Exam (due review u-3 first, then next unmastered u-1, u-2; max 3)
+  assert.equal(sections.exam.limit, EXAM_SECTION_LIMIT);
+  assert.deepEqual(
+    sections.exam.items.map((i) => i.ref.id),
+    ['u-3', 'u-1', 'u-2']
+  );
+  assert.equal(sections.exam.items[0].isReview, true);
+  assert.equal(sections.exam.items[1].isReview, false);
+
+  // Section 3: Research (all 3 themes, updatedAt desc, title + nextStep kept separate)
+  assert.deepEqual(
+    sections.research.items.map((i) => i.ref.id),
+    ['r_2', 'r_1', 'r_3']
+  );
+  assert.equal(sections.research.items[0].title, '研究テーマB');
+  assert.equal(sections.research.items[0].nextStep, '先行研究を比較');
+  assert.equal(sections.research.items[2].nextStep, null);
+});
+
+test('computeTodaySections: preserves completedToday stable roster without same-day backfill', () => {
+  const todayKey = '2026-12-26';
+  const tasks = [
+    { id: 't_1', trackId: 'assignment', title: '課題1', dueOn: '2026-12-26', status: 'done', doneAt: '2026-12-26T10:00:00+09:00' },
+    { id: 't_2', trackId: 'assignment', title: '課題2', dueOn: '2026-12-27', status: 'open' },
+    { id: 't_3', trackId: 'assignment', title: '課題3', dueOn: '2026-12-28', status: 'open' },
+    { id: 't_4', trackId: 'assignment', title: '課題4', dueOn: '2026-12-29', status: 'open' },
+    { id: 't_5', trackId: 'assignment', title: '課題5', dueOn: '2026-12-30', status: 'open' },
+    { id: 't_6', trackId: 'assignment', title: '課題6', dueOn: '2026-12-31', status: 'open' },
+  ];
+  const unitProgress = [
+    { id: 'sample-exam:u-1', packId: 'sample-exam', unitId: 'u-1', status: 'reviewing', review: { stage: 0, dueOn: '2026-12-27' } },
+  ];
+  const dayLog = {
+    id: todayKey,
+    hidden: [],
+    deferred: [],
+    completedToday: [
+      { itemId: 'task:t_1', excludeId: 't_1', slot: 'assignment', trackId: 'assignment', ref: { type: 'task', id: 't_1' }, title: '課題1' },
+      { itemId: 'unit:sample-exam:u-1', excludeId: 'sample-exam:u-1', slot: 'exam', trackId: 'exam', ref: { type: 'unit', id: 'u-1', packId: 'sample-exam' }, title: '単元1' },
+    ],
+  };
+
+  const sections = computeTodaySections({
+    tasks,
+    todos: [],
+    unitProgress,
+    pack: samplePack,
+    dayLog,
+    settings: { dayStartHour: 4 },
+    todayKey,
+  });
+
+  // 1 completed + 4 open assignments = 5 total; t_6 must NOT backfill today
+  assert.deepEqual(sections.todoAndAssignments.completedAssignments.map((i) => i.ref.id), ['t_1']);
+  assert.deepEqual(sections.todoAndAssignments.assignments.map((i) => i.ref.id), ['t_2', 't_3', 't_4', 't_5']);
+  assert.equal(sections.todoAndAssignments.otherDeadlineCount, 1);
+
+  // 1 completed + 2 open units = 3 total; u-4 must NOT backfill today
+  assert.deepEqual(sections.exam.completedItems.map((i) => i.ref.id), ['u-1']);
+  assert.deepEqual(sections.exam.items.map((i) => i.ref.id), ['u-2', 'u-3']);
+});
+
+test('computeTodaySections: handles 04:00 day boundary for completedTodos and excludes resumeCard from assignments/exam', () => {
+  const todayKey = '2026-12-26';
+  const sessions = [
+    {
+      id: 's_1',
+      trackId: 'exam',
+      ref: { type: 'unit', id: 'u-1', packId: 'sample-exam' },
+      endedAt: '2026-12-25T22:00:00+09:00',
+      nextStep: '復習から再開',
+    },
+  ];
+  const resumeCard = computeResumeCard({ sessions, tasks: [], unitProgress: [], pack: samplePack });
+  const todos = [
+    // 03:30 on 12/27 belongs to 12/26 dayKey when dayStartHour = 4
+    { id: 'td_late_night', title: '深夜完了Todo', memo: null, done: true, doneAt: '2026-12-27T03:30:00+09:00', deletedAt: null },
+    // 03:30 on 12/26 belongs to 12/25 dayKey -> NOT in 12/26 completedTodos
+    { id: 'td_prev_day', title: '前日深夜完了Todo', memo: null, done: true, doneAt: '2026-12-26T03:30:00+09:00', deletedAt: null },
+  ];
+
+  const sections = computeTodaySections({
+    tasks: [],
+    todos,
+    unitProgress: [],
+    pack: samplePack,
+    dayLog: null,
+    settings: { dayStartHour: 4 },
+    todayKey,
+    resumeCard,
+  });
+
+  assert.deepEqual(sections.todoAndAssignments.completedTodos.map((td) => td.id), ['td_late_night']);
+  assert.ok(!sections.exam.items.some((i) => i.ref.id === 'u-1'), 'Resume card unit must not duplicate in exam section');
+  assert.deepEqual(sections.exam.items.map((i) => i.ref.id), ['u-2', 'u-3', 'u-4']);
 });

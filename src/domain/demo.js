@@ -15,7 +15,8 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
   const hasAnyRealData =
     snap.tasks.length > 0 ||
     snap.sessions.length > 0 ||
-    snap.unitProgress.length > 0;
+    snap.unitProgress.length > 0 ||
+    (snap.todos || []).length > 0;
 
   if (hasAnyRealData) return false;
 
@@ -89,6 +90,41 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
 
   for (const tk of demoTasks) {
     await store.put('tasks', tk);
+  }
+
+  // Fictional demo todos (2 items, demo: true)
+  const deviceId = meta.deviceId ?? null;
+  const demoTodos = [
+    {
+      id: 'td_demo_01',
+      userId: USER_ID,
+      deviceId,
+      demo: true,
+      title: '図書館の本を返却する',
+      memo: '今週金曜までにカウンターへ',
+      done: false,
+      doneAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      deletedAt: null,
+    },
+    {
+      id: 'td_demo_02',
+      userId: USER_ID,
+      deviceId,
+      demo: true,
+      title: 'ノート用の替え芯を買う',
+      memo: null,
+      done: false,
+      doneAt: null,
+      createdAt: yStartIso,
+      updatedAt: yStartIso,
+      deletedAt: null,
+    },
+  ];
+
+  for (const td of demoTodos) {
+    await store.put('todos', td);
   }
 
   // Unit progress & previous session (using pack units dynamically)

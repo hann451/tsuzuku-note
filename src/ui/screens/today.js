@@ -1,4 +1,9 @@
-import { resolveTrackLabel } from '../../content/loader.js';
+import {
+  resolveMapTabLabel,
+  resolveSessionLinks,
+  resolveTrackLabel,
+  sanitizeAllowedHref,
+} from '../../content/loader.js';
 import {
   addDays,
   diffDays,
@@ -19,17 +24,16 @@ import {
 } from '../../domain/streak.js';
 import {
   computeResumeCard,
-  computeTodayList,
+  computeTodaySections,
   computeTodayTotals,
-  computeUpcomingDeadlines,
-  computeUrgentDeadlineOverflow,
 } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
+import { attachLongPress } from '../press.js';
 import { createChip, createChipGroup } from '../components/chip.js';
 import { createRow } from '../components/row.js';
 import { createSegmented } from '../components/segmented.js';
-import { openSheet } from '../components/sheet.js';
+import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
 function isStandaloneMode() {
@@ -285,6 +289,140 @@ export function openAddTaskSheet({ store, todayKey, defaultTrack = 'assignment',
   });
 }
 
+/**
+ * Open Todo edit sheet (title, memo, completion toggle, delete).
+ * Todos do not start study sessions.
+ */
+export function openTodoEditSheet({ todo, store, onRefresh }) {
+  openSheet({
+    title: t('today.todoEditTitle'),
+    content: ({ close }) => {
+      const form = document.createElement('form');
+      form.className = 'sheet-actions-col';
+      form.style.gap = '16px';
+      form.noValidate = true;
+
+      // Title
+      const titleField = document.createElement('div');
+      titleField.className = 'field';
+      const titleLabel = document.createElement('label');
+      titleLabel.className = 'field-label';
+      titleLabel.htmlFor = `todo-edit-title-${todo.id}`;
+      titleLabel.textContent = t('today.todoFieldTitle');
+      const titleInput = document.createElement('input');
+      titleInput.id = `todo-edit-title-${todo.id}`;
+      titleInput.type = 'text';
+      titleInput.className = 'text-input';
+      titleInput.value = todo.title || '';
+      titleInput.autocomplete = 'off';
+      const titleErr = document.createElement('p');
+      titleErr.className = 'field-error';
+      titleErr.hidden = true;
+      titleField.append(titleLabel, titleInput, titleErr);
+      form.appendChild(titleField);
+
+      // Memo
+      const memoField = document.createElement('div');
+      memoField.className = 'field';
+      const memoLabel = document.createElement('label');
+      memoLabel.className = 'field-label';
+      memoLabel.htmlFor = `todo-edit-memo-${todo.id}`;
+      memoLabel.textContent = t('today.todoFieldMemo');
+      const memoInput = document.createElement('textarea');
+      memoInput.id = `todo-edit-memo-${todo.id}`;
+      memoInput.className = 'text-input todo-memo-textarea';
+      memoInput.rows = 3;
+      memoInput.placeholder = t('today.todoMemoPlaceholder');
+      memoInput.value = todo.memo || '';
+      memoField.append(memoLabel, memoInput);
+      form.appendChild(memoField);
+
+      // Save + Toggle Done buttons
+      const saveRow = document.createElement('div');
+      saveRow.className = 'detail-btn-row';
+
+      const saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn btn-primary pressable';
+      saveBtn.textContent = t('plan.saveBtn');
+
+      const toggleDoneBtn = document.createElement('button');
+      toggleDoneBtn.type = 'button';
+      toggleDoneBtn.className = 'btn btn-secondary pressable';
+      toggleDoneBtn.textContent = todo.done ? t('plan.markOpen') : t('plan.markDone');
+
+      let toggling = false;
+      toggleDoneBtn.addEventListener('click', async () => {
+        if (toggling) return;
+        toggling = true;
+        toggleDoneBtn.disabled = true;
+        const nowIso = formatLocalISO(new Date());
+        const nextDone = !todo.done;
+        await store.put('todos', {
+          ...todo,
+          done: nextDone,
+          doneAt: nextDone ? nowIso : null,
+          updatedAt: nowIso,
+        });
+        close('status');
+        showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'));
+        if (onRefresh) onRefresh();
+      });
+
+      saveRow.append(saveBtn, toggleDoneBtn);
+      form.appendChild(saveRow);
+
+      // Delete button with confirmation dialog
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger pressable';
+      delBtn.append(createIcon('trash-2', { size: 18 }), document.createTextNode(t('plan.deleteBtn')));
+      delBtn.addEventListener('click', () => {
+        openAlertDialog({
+          title: t('today.todoDeleteConfirmTitle'),
+          body: t('today.todoDeleteConfirmBody', { title: todo.title }),
+          confirmLabel: t('plan.deleteConfirmOk'),
+          onConfirm: async () => {
+            await store.remove('todos', todo.id);
+            close('deleted');
+            showToast(t('today.todoToastDeleted'));
+            if (onRefresh) onRefresh();
+          },
+        });
+      });
+      form.appendChild(delBtn);
+
+      let saving = false;
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (saving) return;
+        const nextTitle = titleInput.value.trim();
+        if (!nextTitle) {
+          titleErr.textContent = t('taskAdd.titleRequired');
+          titleErr.hidden = false;
+          titleInput.focus();
+          return;
+        }
+        saving = true;
+        saveBtn.disabled = true;
+        const nextMemo = memoInput.value.trim() || null;
+        await store.put('todos', {
+          ...todo,
+          title: nextTitle,
+          memo: nextMemo,
+          updatedAt: formatLocalISO(new Date()),
+        });
+        close('saved');
+        showToast(t('today.todoToastSaved'));
+        if (onRefresh) onRefresh();
+      });
+
+      setTimeout(() => titleInput.focus(), 60);
+      return form;
+    },
+  });
+}
+
 function openItemDetailSheet({ item, settings, pack, onStartSession }) {
   const isUnit = item.ref?.type === 'unit';
   const title = item.unit?.title || item.task?.title || item.title;
@@ -336,7 +474,10 @@ function openItemDetailSheet({ item, settings, pack, onStartSession }) {
           formatDurationJa(item.unitProgress?.totalMin || 0)
         );
       } else if (item.task) {
-        addKv(t('detail.dueOnLabel'), item.task.dueOn ? formatShortDateJa(item.task.dueOn) : t('detail.none'));
+        addKv(
+          t('detail.dueOnLabel'),
+          item.task.dueOn ? formatShortDateJa(item.task.dueOn) : t('detail.none')
+        );
         if (item.task.estimateMin) {
           addKv(t('detail.estimateLabel'), formatDurationJa(item.task.estimateMin));
         }
@@ -353,6 +494,36 @@ function openItemDetailSheet({ item, settings, pack, onStartSession }) {
       }
 
       wrap.appendChild(kv);
+
+      // Configured external links (guide / quiz / obsidian)
+      const links = resolveSessionLinks({
+        unit: item.unit || null,
+        task: item.task || null,
+        settings,
+      });
+      if (links.length > 0) {
+        const linksWrap = document.createElement('div');
+        linksWrap.className = 'unit-links-row';
+        for (const link of links) {
+          const safeHref = sanitizeAllowedHref(link.href);
+          if (!safeHref) continue;
+          const a = document.createElement('a');
+          a.className = 'session-link-btn pressable pressable-surface';
+          a.href = safeHref;
+          if (link.external) {
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+          }
+          a.append(
+            document.createTextNode(link.label),
+            createIcon('arrow-up-right', { size: 16 })
+          );
+          linksWrap.appendChild(a);
+        }
+        if (linksWrap.childElementCount > 0) {
+          wrap.appendChild(linksWrap);
+        }
+      }
 
       const startBtn = document.createElement('button');
       startBtn.type = 'button';
@@ -372,7 +543,16 @@ function openItemDetailSheet({ item, settings, pack, onStartSession }) {
   });
 }
 
-function openRowContextSheet({ item, store, dayLogs, todayKey, settings, pack, onStartSession, onRefresh }) {
+function openRowContextSheet({
+  item,
+  store,
+  dayLogs,
+  todayKey,
+  settings,
+  pack,
+  onStartSession,
+  onRefresh,
+}) {
   openSheet({
     title: item.title,
     content: ({ close }) => {
@@ -440,60 +620,286 @@ function openRowContextSheet({ item, store, dayLogs, todayKey, settings, pack, o
   });
 }
 
+function createCheckButton({ checked, ariaLabel, onClick }) {
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = `row-check-btn pressable${checked ? ' is-checked' : ''}`;
+  checkBtn.setAttribute('aria-label', ariaLabel);
+  checkBtn.setAttribute('aria-pressed', checked ? 'true' : 'false');
+
+  const circle = document.createElement('span');
+  circle.className = 'row-check-circle';
+  circle.appendChild(createIcon('check', { size: 13 }));
+  checkBtn.appendChild(circle);
+
+  checkBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    onClick({ checkBtn });
+  });
+  return checkBtn;
+}
+
+function createLinksRow(links) {
+  if (!links || links.length === 0) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'action-row-links';
+  for (const link of links) {
+    const safeHref = sanitizeAllowedHref(link.href);
+    if (!safeHref) continue;
+    const a = document.createElement('a');
+    a.className = 'action-link-btn pressable pressable-surface';
+    a.href = safeHref;
+    if (link.external) {
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+    }
+    a.append(
+      document.createTextNode(link.label),
+      createIcon('arrow-up-right', { size: 14 })
+    );
+    wrap.appendChild(a);
+  }
+  return wrap.childElementCount > 0 ? wrap : null;
+}
+
+function createSectionEmptyRow({ message, actionLabel = null, onAction = null }) {
+  const row = document.createElement('div');
+  row.className = 'section-empty-row';
+  const p = document.createElement('p');
+  p.className = 'section-empty-text';
+  p.textContent = message;
+  row.appendChild(p);
+  if (actionLabel && onAction) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary btn-sm pressable';
+    btn.textContent = actionLabel;
+    btn.addEventListener('click', onAction);
+    row.appendChild(btn);
+  }
+  return row;
+}
+
 /**
- * Render Today screen (Design 1-1, 1-3, 4-2).
+ * Render Today screen (Brief 5: sectioned layout + Todo checklist).
+ * 390px: 1-column (Resume -> Todo/Assignments -> Exam(tabLabel) -> Research -> MinLine)
+ * 820px+: 2-column (Resume top -> Left: Todo/Assignments, Right: Exam(tabLabel) + Research -> MinLine)
  */
 export function renderTodayScreen(
   container,
-  { store, pack, swUpdateAvailable = false, onApplySwUpdate = null, onStartSession, onNavigate, onClearDemo, onRefresh }
+  {
+    store,
+    pack,
+    swUpdateAvailable = false,
+    onApplySwUpdate = null,
+    onStartSession,
+    onNavigate,
+    onOpenPlanSegment = null,
+    onClearDemo,
+    onRefresh,
+  }
 ) {
   const snap = store.snapshot();
-  const { tasks, sessions, unitProgress, dayLogs, settings, meta } = snap;
+  const { tasks, todos = [], sessions, unitProgress, dayLogs, settings, meta } = snap;
   const now = new Date();
   const dayStartHour = settings?.dayStartHour ?? 4;
   const todayKey = getDayKey(now, dayStartHour);
   const dayLog = getOrCreateDayLog(dayLogs, todayKey);
-  const examLabel = resolveTrackLabel('exam', settings, pack);
+  const mapTabLabel = resolveMapTabLabel(pack, settings);
 
   const resumeCard = computeResumeCard({ sessions, tasks, unitProgress, pack });
-  const todayList = computeTodayList({
+  const sections = computeTodaySections({
     tasks,
+    todos,
     unitProgress,
     pack,
     dayLog,
     settings,
     todayKey,
     resumeCard,
-  });
-  const urgentOverflow = computeUrgentDeadlineOverflow({
-    tasks,
-    displayedItems: todayList.items,
-    todayKey,
-    resumeCard,
+    dayStartHour,
   });
   const unexportedCount = meta?.demoMode
     ? 0
     : countUnexportedSessions(sessions, settings?.lastExportAt);
   const standalone = isStandaloneMode();
   const totals = computeTodayTotals({ sessions, todayKey });
-  const upcoming = computeUpcomingDeadlines({ tasks, todayKey, limit: 3 });
-
-  const nonDeletedTasks = tasks.filter((tk) => tk && !tk.deletedAt);
-  const nonDeletedSessions = sessions.filter((s) => s && !s.deletedAt);
-  const nonDeletedProgress = unitProgress.filter((u) => u && !u.deletedAt);
-  const isFirstRunEmpty =
-    !meta?.demoMode &&
-    nonDeletedTasks.length === 0 &&
-    nonDeletedSessions.length === 0 &&
-    nonDeletedProgress.length === 0;
-
-  const isAllDone =
-    !isFirstRunEmpty &&
-    !dayLog.lightMode &&
-    !resumeCard &&
-    todayList.items.length === 0;
 
   const pendingRefreshTimers = [];
+
+  function navigateToPlan(segment) {
+    if (onOpenPlanSegment) {
+      onOpenPlanSegment(segment);
+    } else {
+      onNavigate('/plan');
+    }
+  }
+
+  // Helper: Toggle Todo done/undone with Undo toast
+  async function handleToggleTodo(todo) {
+    const prev = { ...todo };
+    const nowIso = formatLocalISO(new Date());
+    const nextDone = !todo.done;
+    await store.put('todos', {
+      ...prev,
+      done: nextDone,
+      doneAt: nextDone ? nowIso : null,
+      updatedAt: nowIso,
+    });
+    onRefresh();
+    showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
+      actionLabel: t('today.toastUndo'),
+      durationMs: 4000,
+      onAction: async () => {
+        await store.put('todos', {
+          ...prev,
+          updatedAt: formatLocalISO(new Date()),
+        });
+        onRefresh();
+      },
+    });
+  }
+
+  // Helper: Complete assignment/unit item (records into dayLog.completedToday for stable roster)
+  async function handleCompleteItem(item, checkBtn) {
+    if (checkBtn && checkBtn.dataset.done === '1') return;
+    if (checkBtn) {
+      checkBtn.dataset.done = '1';
+      checkBtn.classList.add('is-checked');
+      checkBtn.setAttribute('aria-pressed', 'true');
+    }
+
+    const nowIso = formatLocalISO(new Date());
+    const prevLog = {
+      ...dayLog,
+      completedToday: [...(dayLog.completedToday || [])],
+    };
+    let undoEntityFn = null;
+    let completedEntry = null;
+
+    if (item.ref.type === 'task' && item.task) {
+      const prevTask = { ...item.task };
+      await store.put('tasks', {
+        ...prevTask,
+        status: 'done',
+        doneAt: nowIso,
+        updatedAt: nowIso,
+      });
+      completedEntry = {
+        itemId: item.itemId,
+        excludeId: item.excludeId,
+        slot: item.slot,
+        trackId: item.trackId,
+        ref: { type: 'task', id: item.task.id },
+        title: item.title,
+        subtitle: item.nextStep || null,
+      };
+      undoEntityFn = async () => {
+        await store.put('tasks', { ...prevTask, updatedAt: formatLocalISO(new Date()) });
+      };
+    } else if (item.ref.type === 'unit' && item.unit) {
+      const progressId = `${item.ref.packId}:${item.ref.id}`;
+      const prevProgress = item.unitProgress ? { ...item.unitProgress } : null;
+      const nextReview = applyReviewRating(prevProgress, 2, todayKey, {
+        markCompleted: true,
+      });
+      await store.put('unitProgress', {
+        id: progressId,
+        packId: item.ref.packId,
+        unitId: item.ref.id,
+        status: nextReview.status,
+        review: nextReview.review,
+        lastStudiedAt: nowIso,
+        totalMin: prevProgress?.totalMin || 0,
+        updatedAt: nowIso,
+      });
+      completedEntry = {
+        itemId: item.itemId,
+        excludeId: progressId,
+        slot: 'exam',
+        trackId: 'exam',
+        ref: { type: 'unit', id: item.ref.id, packId: item.ref.packId },
+        title: item.title,
+        isReview: Boolean(item.isReview),
+        prevProgress,
+      };
+      undoEntityFn = async () => {
+        if (prevProgress) {
+          await store.put('unitProgress', {
+            ...prevProgress,
+            updatedAt: formatLocalISO(new Date()),
+          });
+        } else {
+          await store.remove('unitProgress', progressId);
+        }
+      };
+    }
+
+    if (completedEntry) {
+      const nextCompleted = (prevLog.completedToday || []).filter(
+        (e) => e && e.itemId !== completedEntry.itemId
+      );
+      nextCompleted.push(completedEntry);
+      await store.put('dayLogs', {
+        ...prevLog,
+        completedToday: nextCompleted,
+        updatedAt: nowIso,
+      });
+    }
+
+    const refreshTimer = setTimeout(() => {
+      onRefresh();
+    }, 240);
+    pendingRefreshTimers.push(refreshTimer);
+
+    showToast(t('today.toastCompleted'), {
+      actionLabel: t('today.toastUndo'),
+      durationMs: 4000,
+      onAction: async () => {
+        clearTimeout(refreshTimer);
+        if (undoEntityFn) await undoEntityFn();
+        await store.put('dayLogs', {
+          ...prevLog,
+          updatedAt: formatLocalISO(new Date()),
+        });
+        onRefresh();
+      },
+    });
+  }
+
+  // Helper: Uncomplete completedToday item
+  async function handleUncompleteItem(item) {
+    const nowIso = formatLocalISO(new Date());
+    if (item.ref.type === 'task' && item.task) {
+      await store.put('tasks', {
+        ...item.task,
+        status: 'open',
+        doneAt: null,
+        updatedAt: nowIso,
+      });
+    } else if (item.ref.type === 'unit') {
+      const progressId = `${item.ref.packId}:${item.ref.id}`;
+      const savedPrev = item.completedEntry?.prevProgress || null;
+      if (savedPrev) {
+        await store.put('unitProgress', {
+          ...savedPrev,
+          updatedAt: nowIso,
+        });
+      } else {
+        await store.remove('unitProgress', progressId);
+      }
+    }
+    const nextCompleted = (dayLog.completedToday || []).filter(
+      (e) => e && e.itemId !== item.itemId
+    );
+    await store.put('dayLogs', {
+      ...dayLog,
+      completedToday: nextCompleted,
+      updatedAt: nowIso,
+    });
+    showToast(t('today.toastUncompleted'));
+    onRefresh();
+  }
 
   // Demo banner (when in first-run demo mode)
   if (meta?.demoMode) {
@@ -518,7 +924,7 @@ export function renderTodayScreen(
     }
   }
 
-  // Top Header: Date (Title2) + "+" button
+  // Top Header: Date (Title2) + "+" add task button
   const header = document.createElement('header');
   header.className = 'today-header';
 
@@ -558,63 +964,15 @@ export function renderTodayScreen(
     cdSpan.textContent = `${parts[0]} · `;
     subline.append(cdSpan, totalSpan);
   } else {
-    subline.append(totalSpan);
+    subline.appendChild(totalSpan);
   }
   subline.addEventListener('click', () => onNavigate('/record'));
   container.appendChild(subline);
 
-  // Main 1-col / 2-col grid (Design 4-2)
-  const grid = document.createElement('div');
-  grid.className = 'today-grid';
-
-  const primaryCol = document.createElement('div');
-  primaryCol.className = 'today-primary';
-
-  // 1. Empty State (first-run after clearing demo; Item 7 + Item 1a)
-  if (isFirstRunEmpty) {
-    const emptySec = document.createElement('section');
-    emptySec.className = 'section-block';
-    const card = document.createElement('div');
-    card.className = 'state-card';
-    const p = document.createElement('p');
-    p.className = 'state-card-text';
-    p.textContent = t('today.emptyMessage');
-
-    const actions = document.createElement('div');
-    actions.className = 'state-card-actions';
-
-    const addCta = document.createElement('button');
-    addCta.type = 'button';
-    addCta.className = 'btn btn-primary btn-sm pressable';
-    addCta.textContent = t('today.emptyAction');
-    addCta.addEventListener('click', () => {
-      openAddTaskSheet({ store, todayKey, onSaved: onRefresh });
-    });
-
-    const mapCta = document.createElement('button');
-    mapCta.type = 'button';
-    mapCta.className = 'btn btn-secondary btn-sm pressable';
-    mapCta.textContent = t('today.emptyMapAction');
-    mapCta.addEventListener('click', () => onNavigate('/map'));
-
-    actions.append(addCta, mapCta);
-    card.append(p, actions);
-
-    if (!standalone) {
-      const hsHint = document.createElement('p');
-      hsHint.className = 'home-screen-hint home-screen-hint--inline t-footnote';
-      hsHint.textContent = t('today.homeScreenHint');
-      card.appendChild(hsHint);
-    }
-
-    emptySec.appendChild(card);
-    primaryCol.appendChild(emptySec);
-  }
-
-  // 2. Resume Card ("前回ここまで" — Hero of Today screen)
+  // 1. Resume Card ("前回ここまで") — shown above grid when not in light mode
   if (resumeCard && !dayLog.lightMode) {
     const resumeSec = document.createElement('section');
-    resumeSec.className = 'section-block';
+    resumeSec.className = 'section-block today-resume-wrap';
 
     const secHead = document.createElement('div');
     secHead.className = 'section-heading';
@@ -682,85 +1040,372 @@ export function renderTodayScreen(
     footer.append(whenEl, contBtn);
     card.append(cardBodyBtn, footer);
     resumeSec.appendChild(card);
-    primaryCol.appendChild(resumeSec);
+    container.appendChild(resumeSec);
   }
 
-  // 3. All-Done state
-  if (isAllDone) {
-    const doneSec = document.createElement('section');
-    doneSec.className = 'section-block';
-    const card = document.createElement('div');
-    card.className = 'state-card';
-    const title = document.createElement('p');
-    title.className = 't-headline';
-    title.textContent = t('today.allDoneTitle');
-    const sub = document.createElement('p');
-    sub.className = 't-subhead tabular';
-    sub.textContent = t('today.todayTotal', { duration: formatDurationJa(totals.totalMin) });
-    card.append(title, sub);
-    doneSec.appendChild(card);
-    primaryCol.appendChild(doneSec);
-  }
+  // 2. Main 3 Sections (hidden in light mode)
+  if (!dayLog.lightMode) {
+    const grid = document.createElement('div');
+    grid.className = 'today-grid';
 
-  // 4. Today list (up to 5 items; completed items remain dimmed at bottom; Item 5 & 12)
-  const hasTodayRows =
-    todayList.items.length > 0 || todayList.completedItems.length > 0;
-  if (!dayLog.lightMode && (hasTodayRows || urgentOverflow > 0)) {
-    const listSec = document.createElement('section');
-    listSec.className = 'section-block';
+    const leftCol = document.createElement('div');
+    leftCol.className = 'today-col-left';
 
-    if (hasTodayRows) {
+    const rightCol = document.createElement('div');
+    rightCol.className = 'today-col-right';
+
+    // === SECTION 1: Todo・課題 (Left Column on 820px+) ===
+    {
+      const sec = document.createElement('section');
+      sec.className = 'section-block';
+      sec.dataset.section = 'todo-assignments';
+
+      const ta = sections.todoAndAssignments;
+      const activeCount = ta.openTodos.length + ta.assignments.length;
+
       const secHead = document.createElement('div');
       secHead.className = 'section-heading';
       const h2 = document.createElement('h2');
       h2.className = 'section-title';
-      h2.textContent = t('today.listHeading');
+      h2.textContent = t('today.sectionTodoAssignment');
       const countEl = document.createElement('span');
       countEl.className = 'section-count';
-      countEl.textContent = `${todayList.items.length + todayList.completedItems.length} / ${todayList.maxSlots}`;
+      countEl.textContent = `${activeCount}件`;
       secHead.append(h2, countEl);
-      listSec.appendChild(secHead);
+      sec.appendChild(secHead);
 
-      const ul = document.createElement('ul');
-      ul.className = 'row-list';
+      // Inline Todo add form (title 17px + optional memo 17px + submit >=44px)
+      const todoForm = document.createElement('form');
+      todoForm.className = 'todo-add-form';
+      todoForm.noValidate = true;
 
-      for (const item of todayList.items) {
-        const displayTitle = item.isReview
-          ? t('today.reviewPrefix', { title: item.title })
-          : item.title;
+      const titleRow = document.createElement('div');
+      titleRow.className = 'todo-add-row';
 
-        let metaText = null;
-        let metaIsBadge = false;
-        if (item.badge === 'overdue') {
-          metaText = t('today.badgeOverdue');
-          metaIsBadge = true;
-        } else if (item.badge === 'dueToday') {
-          metaText = t('today.badgeDueToday');
-          metaIsBadge = true;
-        } else if (typeof item.daysLeft === 'number') {
-          metaText = t('today.daysLeft', { days: item.daysLeft });
-        } else if (item.isReview) {
-          metaText = t('today.badgeReview');
-          metaIsBadge = true;
+      const titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.className = 'todo-add-input';
+      titleInput.placeholder = t('today.todoAddPlaceholder');
+      titleInput.setAttribute('aria-label', t('today.todoAddAria'));
+      titleInput.autocomplete = 'off';
+
+      const addTodoBtn = document.createElement('button');
+      addTodoBtn.type = 'submit';
+      addTodoBtn.className = 'btn btn-primary btn-sm pressable todo-add-submit';
+      addTodoBtn.textContent = t('today.todoAddBtn');
+
+      titleRow.append(titleInput, addTodoBtn);
+
+      const memoRow = document.createElement('div');
+      memoRow.className = 'todo-memo-row';
+      const memoInput = document.createElement('input');
+      memoInput.type = 'text';
+      memoInput.className = 'todo-memo-input';
+      memoInput.placeholder = t('today.todoMemoPlaceholder');
+      memoInput.setAttribute('aria-label', t('today.todoMemoAria'));
+      memoInput.autocomplete = 'off';
+      memoRow.appendChild(memoInput);
+
+      todoForm.append(titleRow, memoRow);
+
+      let submittingTodo = false;
+      async function submitNewTodo() {
+        if (submittingTodo) return;
+        const title = titleInput.value.trim();
+        if (!title) {
+          titleInput.focus();
+          return;
+        }
+        submittingTodo = true;
+        addTodoBtn.disabled = true;
+        const nowIso = formatLocalISO(new Date());
+        const memo = memoInput.value.trim() || null;
+        await store.put('todos', {
+          id: createId('td'),
+          deviceId: meta?.deviceId ?? null,
+          title,
+          memo,
+          done: false,
+          doneAt: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          deletedAt: null,
+        });
+        showToast(t('today.todoToastAdded'));
+        onRefresh();
+      }
+
+      titleInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          submitNewTodo();
+        }
+      });
+      memoInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          e.preventDefault();
+          submitNewTodo();
+        }
+      });
+      todoForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        submitNewTodo();
+      });
+
+      sec.appendChild(todoForm);
+
+      function makeTodoRow(todo) {
+        return createRow({
+          title: todo.title,
+          subtitle: todo.memo || null,
+          trackId: null,
+          checked: Boolean(todo.done),
+          showChevron: false,
+          checkAriaLabel: todo.done
+            ? t('today.uncheckAria', { title: todo.title })
+            : t('today.checkAria', { title: todo.title }),
+          onClick: () => {
+            openTodoEditSheet({ todo, store, onRefresh });
+          },
+          onCheck: () => handleToggleTodo(todo),
+        });
+      }
+
+      // Open Todos (visible up to 5)
+      if (ta.visibleTodos.length > 0) {
+        const todoUl = document.createElement('ul');
+        todoUl.className = 'row-list today-sublist';
+        for (const td of ta.visibleTodos) {
+          todoUl.appendChild(makeTodoRow(td));
+        }
+        sec.appendChild(todoUl);
+      }
+
+      // 6th+ open Todos collapsed in native <details>
+      if (ta.overflowTodos.length > 0) {
+        const moreDetails = document.createElement('details');
+        moreDetails.className = 'collapse-details today-sublist';
+        const moreSummary = document.createElement('summary');
+        moreSummary.className = 'collapse-summary pressable';
+        moreSummary.textContent = t('today.todoMoreSummary', {
+          count: ta.overflowTodos.length,
+        });
+        moreDetails.appendChild(moreSummary);
+
+        const moreUl = document.createElement('ul');
+        moreUl.className = 'row-list';
+        for (const td of ta.overflowTodos) {
+          moreUl.appendChild(makeTodoRow(td));
+        }
+        moreDetails.appendChild(moreUl);
+        sec.appendChild(moreDetails);
+      }
+
+      // Assignments sub-block (max 5, sorted by dueOn asc including overdue)
+      const assignSubHead = document.createElement('div');
+      assignSubHead.className = 'subsection-heading';
+      const assignLabel = document.createElement('h3');
+      assignLabel.className = 'subsection-title';
+      assignLabel.textContent = t('today.subAssignments');
+      assignSubHead.appendChild(assignLabel);
+      sec.appendChild(assignSubHead);
+
+      if (ta.assignments.length > 0) {
+        const assignUl = document.createElement('ul');
+        assignUl.className = 'row-list';
+        const trackLbl = resolveTrackLabel('assignment', settings, pack);
+
+        for (const item of ta.assignments) {
+          let metaText = null;
+          let metaIsBadge = false;
+          if (item.badge === 'overdue') {
+            metaText = t('today.badgeOverdue');
+            metaIsBadge = true;
+          } else if (item.badge === 'dueToday') {
+            metaText = t('today.badgeDueToday');
+            metaIsBadge = true;
+          } else if (typeof item.daysLeft === 'number') {
+            metaText = t('today.daysLeft', { days: item.daysLeft });
+          }
+
+          const row = createRow({
+            title: item.title,
+            trackId: 'assignment',
+            trackLabel: trackLbl,
+            metaText,
+            metaIsBadge,
+            checkAriaLabel: t('today.checkAria', { title: item.title }),
+            onClick: () => {
+              onStartSession({
+                trackId: 'assignment',
+                ref: { ...item.ref, title: item.title },
+                prevPosition: item.task?.position || null,
+              });
+            },
+            onLongPress: () => {
+              openRowContextSheet({
+                item,
+                store,
+                dayLogs,
+                todayKey,
+                settings,
+                pack,
+                onStartSession,
+                onRefresh,
+              });
+            },
+            onCheck: ({ checkBtn }) => handleCompleteItem(item, checkBtn),
+          });
+          assignUl.appendChild(row);
+        }
+        sec.appendChild(assignUl);
+      } else if (ta.completedAssignments.length === 0) {
+        sec.appendChild(
+          createSectionEmptyRow({
+            message: t('today.assignmentEmptyHint'),
+            actionLabel: t('today.emptyAction'),
+            onAction: () => {
+              openAddTaskSheet({
+                store,
+                todayKey,
+                defaultTrack: 'assignment',
+                onSaved: onRefresh,
+              });
+            },
+          })
+        );
+      }
+
+      // Overflow link: "他N件の締切 ›" (or "他N件の課題 ›")
+      if (ta.otherDeadlineCount > 0) {
+        const overflowBtn = document.createElement('button');
+        overflowBtn.type = 'button';
+        overflowBtn.className = 'today-overflow-link pressable tabular';
+        overflowBtn.textContent = t('today.otherDeadlinesLink', {
+          count: ta.otherDeadlineCount,
+        });
+        overflowBtn.addEventListener('click', () => navigateToPlan('assignment'));
+        sec.appendChild(overflowBtn);
+      } else if (ta.otherAssignmentCount > 0) {
+        const overflowBtn = document.createElement('button');
+        overflowBtn.type = 'button';
+        overflowBtn.className = 'today-overflow-link pressable tabular';
+        overflowBtn.textContent = t('today.otherAssignmentsLink', {
+          count: ta.otherAssignmentCount,
+        });
+        overflowBtn.addEventListener('click', () => navigateToPlan('assignment'));
+        sec.appendChild(overflowBtn);
+      }
+
+      // Completed-today items (Todos + Assignments) dimmed at bottom of Section 1
+      if (ta.completedTodos.length > 0 || ta.completedAssignments.length > 0) {
+        const compUl = document.createElement('ul');
+        compUl.className = 'row-list today-sublist';
+        const trackLbl = resolveTrackLabel('assignment', settings, pack);
+
+        for (const td of ta.completedTodos) {
+          compUl.appendChild(makeTodoRow(td));
         }
 
-        const trackLbl = resolveTrackLabel(item.trackId, settings, pack);
-        const row = createRow({
-          title: displayTitle,
-          subtitle: item.subtitle || null,
-          trackId: item.trackId,
-          trackLabel: trackLbl,
-          metaText,
-          metaIsBadge,
-          checkAriaLabel: t('today.checkAria', { title: displayTitle }),
-          onClick: () => {
-            onStartSession({
-              trackId: item.trackId,
-              ref: { ...item.ref, title: item.title },
-              prevPosition: item.task?.position || null,
-            });
-          },
-          onLongPress: () => {
+        for (const item of ta.completedAssignments) {
+          compUl.appendChild(
+            createRow({
+              title: item.title,
+              trackId: 'assignment',
+              trackLabel: trackLbl,
+              checked: true,
+              showChevron: false,
+              checkAriaLabel: t('today.uncheckAria', { title: item.title }),
+              onClick: () => {
+                openItemDetailSheet({ item, settings, pack, onStartSession });
+              },
+              onCheck: () => handleUncompleteItem(item),
+            })
+          );
+        }
+        sec.appendChild(compUl);
+      }
+
+      leftCol.appendChild(sec);
+    }
+
+    // === SECTION 2: Exam / pack.tabLabel (Right Column Top on 820px+) ===
+    {
+      const sec = document.createElement('section');
+      sec.className = 'section-block';
+      sec.dataset.section = 'exam';
+
+      const ex = sections.exam;
+      const secHead = document.createElement('div');
+      secHead.className = 'section-heading';
+      const h2 = document.createElement('h2');
+      h2.className = 'section-title';
+      h2.textContent = mapTabLabel;
+      const countEl = document.createElement('span');
+      countEl.className = 'section-count';
+      const totalShown = ex.items.length + ex.completedItems.length;
+      if (totalShown > 0) {
+        countEl.textContent = `${totalShown}件`;
+        secHead.append(h2, countEl);
+      } else {
+        secHead.appendChild(h2);
+      }
+      sec.appendChild(secHead);
+
+      if (ex.items.length > 0 || ex.completedItems.length > 0) {
+        const ul = document.createElement('ul');
+        ul.className = 'row-list';
+
+        for (const item of ex.items) {
+          const li = document.createElement('li');
+          li.className = 'action-row';
+
+          const top = document.createElement('div');
+          top.className = 'action-row-top';
+
+          const checkBtn = createCheckButton({
+            checked: false,
+            ariaLabel: t('today.checkAria', { title: item.title }),
+            onClick: ({ checkBtn: btn }) => handleCompleteItem(item, btn),
+          });
+          top.appendChild(checkBtn);
+
+          const bodyBtn = document.createElement('button');
+          bodyBtn.type = 'button';
+          bodyBtn.className = 'action-row-body pressable pressable-surface';
+
+          const shapeWrap = document.createElement('span');
+          shapeWrap.className = 'row-shape-wrap';
+          shapeWrap.appendChild(createTrackShape('exam', { ariaLabel: mapTabLabel }));
+
+          const textWrap = document.createElement('span');
+          textWrap.className = 'row-text';
+
+          const titleEl = document.createElement('span');
+          titleEl.className = 'row-title';
+          titleEl.textContent = item.title;
+          textWrap.appendChild(titleEl);
+
+          const subParts = [];
+          if (item.isReview) {
+            if (item.badge === 'overdue') subParts.push(`${t('today.badgeReview')} · ${t('today.badgeOverdue')}`);
+            else if (item.badge === 'dueToday') subParts.push(`${t('today.badgeReview')} · ${t('today.badgeDueToday')}`);
+            else subParts.push(t('today.badgeReview'));
+          } else if (item.unit?.field) {
+            subParts.push(item.unit.field);
+          }
+          if (subParts.length > 0) {
+            const subEl = document.createElement('span');
+            subEl.className = `row-subtitle${item.isReview ? ' action-row-badge-sub' : ''}`;
+            subEl.textContent = subParts.join(' · ');
+            textWrap.appendChild(subEl);
+          }
+
+          bodyBtn.append(shapeWrap, textWrap);
+          bodyBtn.addEventListener('click', () => {
+            openItemDetailSheet({ item, settings, pack, onStartSession });
+          });
+          attachLongPress(bodyBtn, () => {
             openRowContextSheet({
               item,
               store,
@@ -771,185 +1416,237 @@ export function renderTodayScreen(
               onStartSession,
               onRefresh,
             });
-          },
-          onCheck: async ({ checkBtn }) => {
-            if (checkBtn.dataset.done === '1') return;
-            checkBtn.dataset.done = '1';
-            checkBtn.classList.add('is-checked');
-            checkBtn.setAttribute('aria-pressed', 'true');
+          });
+          top.appendChild(bodyBtn);
 
-            const nowIso = formatLocalISO(new Date());
-            const prevLog = {
-              ...dayLog,
-              completedToday: [...(dayLog.completedToday || [])],
-            };
-            let undoEntityFn = null;
-            let completedEntry = null;
+          const startBtn = document.createElement('button');
+          startBtn.type = 'button';
+          startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
+          startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+          startBtn.addEventListener('click', () => {
+            onStartSession({
+              trackId: 'exam',
+              ref: { ...item.ref, title: item.title },
+              prevPosition: null,
+            });
+          });
+          top.appendChild(startBtn);
 
-            if (item.ref.type === 'task' && item.task) {
-              const prevTask = { ...item.task };
-              await store.put('tasks', {
-                ...prevTask,
-                status: 'done',
-                doneAt: nowIso,
-                updatedAt: nowIso,
-              });
-              completedEntry = {
-                itemId: item.itemId,
-                excludeId: item.excludeId,
-                slot: item.slot,
-                trackId: item.trackId,
-                ref: { type: 'task', id: item.task.id },
-                title: item.title,
-                subtitle: item.subtitle || null,
-              };
-              undoEntityFn = async () => {
-                await store.put('tasks', { ...prevTask, updatedAt: formatLocalISO(new Date()) });
-              };
-            } else if (item.ref.type === 'unit' && item.unit) {
-              const progressId = `${item.ref.packId}:${item.ref.id}`;
-              const prevProgress = item.unitProgress ? { ...item.unitProgress } : null;
-              const nextReview = applyReviewRating(prevProgress, 2, todayKey, {
-                markCompleted: true,
-              });
-              await store.put('unitProgress', {
-                id: progressId,
-                packId: item.ref.packId,
-                unitId: item.ref.id,
-                status: nextReview.status,
-                review: nextReview.review,
-                lastStudiedAt: nowIso,
-                totalMin: prevProgress?.totalMin || 0,
-                updatedAt: nowIso,
-              });
-              completedEntry = {
-                itemId: item.itemId,
-                excludeId: progressId,
-                slot: 'exam',
-                trackId: 'exam',
-                ref: { type: 'unit', id: item.ref.id, packId: item.ref.packId },
-                title: item.title,
-                isReview: Boolean(item.isReview),
-                prevProgress,
-              };
-              undoEntityFn = async () => {
-                if (prevProgress) {
-                  await store.put('unitProgress', {
-                    ...prevProgress,
-                    updatedAt: formatLocalISO(new Date()),
-                  });
-                } else {
-                  await store.remove('unitProgress', progressId);
-                }
-              };
-            }
+          li.appendChild(top);
 
-            if (completedEntry) {
-              const nextCompleted = (prevLog.completedToday || []).filter(
-                (e) => e && e.itemId !== completedEntry.itemId
-              );
-              nextCompleted.push(completedEntry);
-              await store.put('dayLogs', {
-                ...prevLog,
-                completedToday: nextCompleted,
-                updatedAt: nowIso,
-              });
-            }
+          // Unit guide/quiz links (only when configured in settings.links)
+          const unitLinks = resolveSessionLinks({ unit: item.unit, settings });
+          const linksEl = createLinksRow(unitLinks);
+          if (linksEl) {
+            li.appendChild(linksEl);
+          }
 
-            const refreshTimer = setTimeout(() => {
-              onRefresh();
-            }, 260);
-            pendingRefreshTimers.push(refreshTimer);
+          ul.appendChild(li);
+        }
 
-            showToast(t('today.toastCompleted'), {
-              actionLabel: t('today.toastUndo'),
-              durationMs: 4000,
-              onAction: async () => {
-                clearTimeout(refreshTimer);
-                if (undoEntityFn) await undoEntityFn();
-                await store.put('dayLogs', {
-                  ...prevLog,
-                  updatedAt: formatLocalISO(new Date()),
-                });
-                onRefresh();
+        // Completed-today units dimmed at bottom
+        for (const item of ex.completedItems) {
+          const displayTitle = item.isReview
+            ? t('today.reviewPrefix', { title: item.title })
+            : item.title;
+          ul.appendChild(
+            createRow({
+              title: displayTitle,
+              trackId: 'exam',
+              trackLabel: mapTabLabel,
+              checked: true,
+              showChevron: false,
+              checkAriaLabel: t('today.uncheckAria', { title: displayTitle }),
+              onClick: () => {
+                openItemDetailSheet({ item, settings, pack, onStartSession });
               },
-            });
-          },
-        });
-        ul.appendChild(row);
+              onCheck: () => handleUncompleteItem(item),
+            })
+          );
+        }
+
+        sec.appendChild(ul);
+      } else {
+        const hasPack = Boolean(pack && Array.isArray(pack.units) && pack.units.length > 0);
+        sec.appendChild(
+          createSectionEmptyRow({
+            message: hasPack ? t('today.examEmptyHint') : t('today.examNoPackHint'),
+            actionLabel: hasPack ? t('today.examOpenMap') : t('today.examOpenSettings'),
+            onAction: () => onNavigate(hasPack ? '/map' : '/settings'),
+          })
+        );
       }
 
-      // Completed-today rows stay dimmed at the bottom of the Today list (Item 12)
-      for (const item of todayList.completedItems) {
-        const displayTitle = item.isReview
-          ? t('today.reviewPrefix', { title: item.title })
-          : item.title;
-        const trackLbl = resolveTrackLabel(item.trackId, settings, pack);
+      // Single-line navigation link to Unit Map tab
+      const mapNavBtn = document.createElement('button');
+      mapNavBtn.type = 'button';
+      mapNavBtn.className = 'section-nav-link pressable';
+      mapNavBtn.textContent = t('today.examAllLink', { label: mapTabLabel });
+      mapNavBtn.addEventListener('click', () => onNavigate('/map'));
+      sec.appendChild(mapNavBtn);
 
-        const row = createRow({
-          title: displayTitle,
-          subtitle: item.subtitle || null,
-          trackId: item.trackId,
-          trackLabel: trackLbl,
-          checked: true,
-          showChevron: false,
-          checkAriaLabel: t('today.uncheckAria', { title: displayTitle }),
-          onClick: () => {
+      rightCol.appendChild(sec);
+    }
+
+    // === SECTION 3: 研究 (Right Column Bottom on 820px+) ===
+    {
+      const sec = document.createElement('section');
+      sec.className = 'section-block';
+      sec.dataset.section = 'research';
+
+      const res = sections.research;
+      const secHead = document.createElement('div');
+      secHead.className = 'section-heading';
+      const h2 = document.createElement('h2');
+      h2.className = 'section-title';
+      h2.textContent = t('today.sectionResearch');
+      if (res.items.length > 0) {
+        const countEl = document.createElement('span');
+        countEl.className = 'section-count';
+        countEl.textContent = `${res.items.length}件`;
+        secHead.append(h2, countEl);
+      } else {
+        secHead.appendChild(h2);
+      }
+      sec.appendChild(secHead);
+
+      if (res.items.length > 0 || res.completedItems.length > 0) {
+        const ul = document.createElement('ul');
+        ul.className = 'row-list';
+        const researchLabel = resolveTrackLabel('research', settings, pack);
+
+        for (const item of res.items) {
+          const li = document.createElement('li');
+          li.className = 'action-row';
+
+          const top = document.createElement('div');
+          top.className = 'action-row-top action-row-top--no-check';
+
+          const bodyBtn = document.createElement('button');
+          bodyBtn.type = 'button';
+          bodyBtn.className = 'action-row-body action-row-body--no-check pressable pressable-surface';
+
+          const shapeWrap = document.createElement('span');
+          shapeWrap.className = 'row-shape-wrap';
+          shapeWrap.appendChild(createTrackShape('research', { ariaLabel: researchLabel }));
+
+          const textWrap = document.createElement('span');
+          textWrap.className = 'row-text';
+
+          const titleEl = document.createElement('span');
+          titleEl.className = 'row-title';
+          titleEl.textContent = item.title;
+          textWrap.appendChild(titleEl);
+
+          if (item.nextStep) {
+            const nextEl = document.createElement('span');
+            nextEl.className = 'row-subtitle';
+            nextEl.textContent = t('today.nextStepPrefix', { text: item.nextStep });
+            textWrap.appendChild(nextEl);
+          }
+
+          bodyBtn.append(shapeWrap, textWrap);
+          bodyBtn.addEventListener('click', () => {
             openItemDetailSheet({ item, settings, pack, onStartSession });
-          },
-          onCheck: async () => {
-            const nowIso = formatLocalISO(new Date());
-            if (item.ref.type === 'task' && item.task) {
-              await store.put('tasks', {
-                ...item.task,
-                status: 'open',
-                doneAt: null,
-                updatedAt: nowIso,
-              });
-            } else if (item.ref.type === 'unit') {
-              const progressId = `${item.ref.packId}:${item.ref.id}`;
-              const savedPrev = item.completedEntry?.prevProgress || null;
-              if (savedPrev) {
-                await store.put('unitProgress', {
-                  ...savedPrev,
-                  updatedAt: nowIso,
-                });
-              } else {
-                await store.remove('unitProgress', progressId);
-              }
-            }
-            const nextCompleted = (dayLog.completedToday || []).filter(
-              (e) => e && e.itemId !== item.itemId
-            );
-            await store.put('dayLogs', {
-              ...dayLog,
-              completedToday: nextCompleted,
-              updatedAt: nowIso,
+          });
+          attachLongPress(bodyBtn, () => {
+            openRowContextSheet({
+              item,
+              store,
+              dayLogs,
+              todayKey,
+              settings,
+              pack,
+              onStartSession,
+              onRefresh,
             });
-            showToast(t('today.toastUncompleted'));
-            onRefresh();
-          },
-        });
-        ul.appendChild(row);
+          });
+          top.appendChild(bodyBtn);
+
+          const startBtn = document.createElement('button');
+          startBtn.type = 'button';
+          startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
+          startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+          startBtn.addEventListener('click', () => {
+            onStartSession({
+              trackId: 'research',
+              ref: { ...item.ref, title: item.title },
+              prevPosition: item.task?.position || null,
+            });
+          });
+          top.appendChild(startBtn);
+
+          li.appendChild(top);
+
+          // Obsidian link if configured on task or via settings.links.obsidianVault
+          const taskLinks = resolveSessionLinks({ task: item.task, settings }).filter(
+            (l) => l.type === 'obsidian' || l.type === 'external'
+          );
+          const linksEl = createLinksRow(taskLinks);
+          if (linksEl) {
+            linksEl.classList.add('action-row-links--no-check');
+            li.appendChild(linksEl);
+          }
+
+          ul.appendChild(li);
+        }
+
+        // Completed-today research themes dimmed at bottom
+        for (const item of res.completedItems) {
+          ul.appendChild(
+            createRow({
+              title: item.title,
+              subtitle: item.nextStep ? t('today.nextStepPrefix', { text: item.nextStep }) : null,
+              trackId: 'research',
+              trackLabel: researchLabel,
+              checked: true,
+              showChevron: false,
+              checkAriaLabel: t('today.uncheckAria', { title: item.title }),
+              onClick: () => {
+                openItemDetailSheet({ item, settings, pack, onStartSession });
+              },
+              onCheck: () => handleUncompleteItem(item),
+            })
+          );
+        }
+
+        sec.appendChild(ul);
+      } else {
+        sec.appendChild(
+          createSectionEmptyRow({
+            message: t('today.researchEmptyHint'),
+            actionLabel: t('today.researchAddBtn'),
+            onAction: () => {
+              openAddTaskSheet({
+                store,
+                todayKey,
+                defaultTrack: 'research',
+                onSaved: onRefresh,
+              });
+            },
+          })
+        );
       }
 
-      listSec.appendChild(ul);
+      // Single-line navigation link to Plan tab (Research segment)
+      const planNavBtn = document.createElement('button');
+      planNavBtn.type = 'button';
+      planNavBtn.className = 'section-nav-link pressable';
+      planNavBtn.textContent = t('today.researchAllLink');
+      planNavBtn.addEventListener('click', () => navigateToPlan('research'));
+      sec.appendChild(planNavBtn);
+
+      rightCol.appendChild(sec);
     }
 
-    // Overflow notice when incomplete assignments due within 48h exceed displayed assignment slots (Item 5)
-    if (urgentOverflow > 0) {
-      const overflowBtn = document.createElement('button');
-      overflowBtn.type = 'button';
-      overflowBtn.className = 'today-overflow-link pressable tabular';
-      overflowBtn.textContent = t('today.urgentOverflowLink', { count: urgentOverflow });
-      overflowBtn.addEventListener('click', () => onNavigate('/plan'));
-      listSec.appendChild(overflowBtn);
-    }
-
-    primaryCol.appendChild(listSec);
+    grid.append(leftCol, rightCol);
+    container.appendChild(grid);
   }
 
-  // 5. Minimal Line section (always visible — even in light mode)
+  // 3. Minimal Line + Light Mode toggle (placed inside grid bottom-left on >=600px, bottom on 390px)
+  const bottomGroup = document.createElement('div');
+  bottomGroup.className = 'today-bottom-group';
+
   const minLineSec = document.createElement('section');
   minLineSec.className = 'section-block';
 
@@ -1003,9 +1700,9 @@ export function renderTodayScreen(
     })
   );
   minLineSec.appendChild(minUl);
-  primaryCol.appendChild(minLineSec);
+  bottomGroup.appendChild(minLineSec);
 
-  // 6. Light Mode toggle button
+  // 4. Light Mode toggle button
   const lightWrap = document.createElement('div');
   lightWrap.className = 'light-mode-wrap';
   const lightBtn = document.createElement('button');
@@ -1017,122 +1714,17 @@ export function renderTodayScreen(
     onRefresh();
   });
   lightWrap.appendChild(lightBtn);
-  primaryCol.appendChild(lightWrap);
+  bottomGroup.appendChild(lightWrap);
 
-  grid.appendChild(primaryCol);
-
-  // 7. Right column for iPad 820px+ (regular/wide, Design 4-2)
-  const sideCol = document.createElement('aside');
-  sideCol.className = 'today-side';
-
-  // 7a. Today summary card (total + stacked track bar + text legend)
-  const sumSec = document.createElement('section');
-  const sumHead = document.createElement('div');
-  sumHead.className = 'section-heading';
-  const sumH2 = document.createElement('h2');
-  sumH2.className = 'section-title';
-  sumH2.textContent = t('today.summaryHeading');
-  sumHead.appendChild(sumH2);
-  sumSec.appendChild(sumHead);
-
-  const sumCard = document.createElement('div');
-  sumCard.className = 'card summary-card';
-
-  const bigTotal = document.createElement('div');
-  bigTotal.className = 't-title1 tabular';
-  bigTotal.textContent = formatDurationJa(totals.totalMin);
-  sumCard.appendChild(bigTotal);
-
-  const bar = document.createElement('div');
-  bar.className = 'stacked-bar';
-  bar.setAttribute('aria-hidden', 'true');
-  if (totals.totalMin > 0) {
-    for (const trId of ['exam', 'research', 'assignment']) {
-      const m = totals.byTrack[trId] || 0;
-      if (m <= 0) continue;
-      const seg = document.createElement('div');
-      seg.className = `stacked-seg-${trId}`;
-      seg.style.width = `${(m / totals.totalMin) * 100}%`;
-      bar.appendChild(seg);
-    }
-  }
-  sumCard.appendChild(bar);
-
-  const legend = document.createElement('div');
-  legend.className = 'summary-legend';
-  for (const trId of ['exam', 'research', 'assignment']) {
-    const itemEl = document.createElement('span');
-    itemEl.className = 'legend-item';
-    itemEl.append(
-      createTrackShape(trId),
-      document.createTextNode(
-        `${resolveTrackLabel(trId, settings, pack)} ${formatDurationJa(totals.byTrack[trId] || 0)}`
-      )
-    );
-    legend.appendChild(itemEl);
-  }
-  sumCard.appendChild(legend);
-  sumSec.appendChild(sumCard);
-  sideCol.appendChild(sumSec);
-
-  // 7b. Upcoming 3 deadlines
-  const upSec = document.createElement('section');
-  const upHead = document.createElement('div');
-  upHead.className = 'section-heading';
-  const upH2 = document.createElement('h2');
-  upH2.className = 'section-title';
-  upH2.textContent = t('today.upcomingHeading');
-  upHead.appendChild(upH2);
-  upSec.appendChild(upHead);
-
-  if (upcoming.length === 0) {
-    const emptyCard = document.createElement('div');
-    emptyCard.className = 'card';
-    const p = document.createElement('p');
-    p.className = 't-subhead';
-    p.textContent = t('today.noUpcoming');
-    emptyCard.appendChild(p);
-    upSec.appendChild(emptyCard);
+  const existingGrid = container.querySelector('.today-grid');
+  if (existingGrid) {
+    existingGrid.appendChild(bottomGroup);
   } else {
-    const upUl = document.createElement('ul');
-    upUl.className = 'row-list';
-    for (const { task, diff } of upcoming) {
-      let metaText = formatShortDateJa(task.dueOn);
-      let metaIsBadge = false;
-      if (diff < 0) {
-        metaText = t('today.badgeOverdue');
-        metaIsBadge = true;
-      } else if (diff === 0) {
-        metaText = t('today.badgeDueToday');
-        metaIsBadge = true;
-      } else {
-        metaText = t('today.daysLeft', { days: diff });
-      }
-      upUl.appendChild(
-        createRow({
-          title: task.title,
-          trackId: task.trackId,
-          metaText,
-          metaIsBadge,
-          showCheck: false,
-          onClick: () => {
-            onStartSession({
-              trackId: task.trackId,
-              ref: { type: 'task', id: task.id, title: task.title },
-              prevPosition: task.position || null,
-            });
-          },
-        })
-      );
-    }
-    upSec.appendChild(upUl);
+    bottomGroup.classList.add('today-bottom-group--standalone');
+    container.appendChild(bottomGroup);
   }
 
-  sideCol.appendChild(upSec);
-  grid.appendChild(sideCol);
-  container.appendChild(grid);
-
-  // Unexported sessions backup notice at bottom of Today screen (Item 8 + Item 4)
+  // 5. Unexported sessions backup notice at bottom of Today screen (1-line)
   if (unexportedCount >= UNEXPORTED_SESSION_WARN_THRESHOLD) {
     const preparedExport = prepareExportPackage(store);
     const backupBar = document.createElement('div');
@@ -1168,7 +1760,7 @@ export function renderTodayScreen(
     container.appendChild(backupBar);
   }
 
-  // SW Update Banner at bottom of Today screen (Design 6-3)
+  // 6. SW Update Banner at bottom of Today screen
   if (swUpdateAvailable && onApplySwUpdate) {
     const swBanner = document.createElement('div');
     swBanner.className = 'sw-update-banner sw-update-banner--today';

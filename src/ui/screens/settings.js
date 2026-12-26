@@ -73,41 +73,6 @@ function createFieldRow(id, labelText, inputEl, { hint = null } = {}) {
   return row;
 }
 
-function createSpinbutton({ label, value, min = 0, max = 5, onChange }) {
-  const wrap = document.createElement('div');
-  wrap.className = 'spinbutton';
-  wrap.setAttribute('role', 'group');
-  wrap.setAttribute('aria-label', label);
-
-  const decBtn = document.createElement('button');
-  decBtn.type = 'button';
-  decBtn.className = 'spinbutton-btn pressable';
-  decBtn.setAttribute('aria-label', t('settings.decreaseAria', { label }));
-  decBtn.appendChild(createIcon('minus', { size: 18 }));
-  decBtn.disabled = value <= min;
-
-  const valEl = document.createElement('span');
-  valEl.className = 'spinbutton-value tabular';
-  valEl.textContent = String(value);
-
-  const incBtn = document.createElement('button');
-  incBtn.type = 'button';
-  incBtn.className = 'spinbutton-btn pressable';
-  incBtn.setAttribute('aria-label', t('settings.increaseAria', { label }));
-  incBtn.appendChild(createIcon('plus', { size: 18 }));
-  incBtn.disabled = value >= max;
-
-  decBtn.addEventListener('click', () => {
-    if (value > min) onChange(value - 1);
-  });
-  incBtn.addEventListener('click', () => {
-    if (value < max) onChange(value + 1);
-  });
-
-  wrap.append(decBtn, valEl, incBtn);
-  return wrap;
-}
-
 function formatExportTimestamp(iso, dayStartHour) {
   if (!iso) return t('settings.lastExportNever');
   const d = new Date(iso);
@@ -271,50 +236,9 @@ export function renderSettingsScreen(
     page.appendChild(sec);
   }
 
-  // 2. 今日の枠 (Slot Quotas)
-  {
-    const { sec, card } = createGroup(t('settings.groupQuota'));
-    const quota = {
-      assignment: settings.slotQuota?.assignment ?? 2,
-      exam: settings.slotQuota?.exam ?? 2,
-      research: settings.slotQuota?.research ?? 1,
-    };
-
-    const items = [
-      { key: 'assignment', label: t('settings.quotaAssignment') },
-      { key: 'exam', label: t('settings.quotaExam') },
-      { key: 'research', label: t('settings.quotaResearch') },
-    ];
-
-    for (const item of items) {
-      const spin = createSpinbutton({
-        label: item.label,
-        value: quota[item.key],
-        min: 0,
-        max: 5,
-        onChange: async (nextVal) => {
-          await patchSettings(
-            { slotQuota: { ...quota, [item.key]: nextVal } },
-            { refresh: true }
-          );
-        },
-      });
-      card.appendChild(createSettingRow(item.label, spin));
-    }
-
-    const totalQuota = quota.assignment + quota.exam + quota.research;
-    if (totalQuota > 5) {
-      const warn = document.createElement('p');
-      warn.className = 'settings-note-strong tabular';
-      warn.setAttribute('role', 'status');
-      warn.textContent = t('settings.quotaWarnOver5', { total: totalQuota });
-      card.appendChild(warn);
-    }
-
-    page.appendChild(sec);
-  }
-
-  // 3. 週の目安時間 (Weekly Targets per Track)
+  // 2. 週の目安時間 (Weekly Targets per Track)
+  // Note: settings.slotQuota is intentionally preserved in storage without UI exposure
+  // after replacing the mixed 5-item list with per-section limits.
   {
     const { sec, card } = createGroup(t('settings.groupWeeklyTarget'));
     const wt = settings.weeklyTargetMin || {};
