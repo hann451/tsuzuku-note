@@ -1,8 +1,57 @@
 import { t } from '../i18n/ja.js';
 
+const ALLOWED_LINK_PROTOCOLS = new Set(['https:', 'obsidian:']);
+
+/**
+ * Validate and normalize an external/app link href.
+ * Only `https:` and `obsidian:` schemes are permitted; everything else
+ * (including `javascript:`, `data:`, `http:`, control characters) returns null.
+ */
+export function sanitizeAllowedHref(rawHref) {
+  if (typeof rawHref !== 'string') return null;
+  const trimmed = rawHref.trim();
+  if (!trimmed) return null;
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return null;
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (!ALLOWED_LINK_PROTOCOLS.has(parsed.protocol)) {
+    return null;
+  }
+  if (parsed.protocol === 'https:' && !parsed.hostname) {
+    return null;
+  }
+  return trimmed;
+}
+
+/**
+ * Validate a link href inside a content pack definition.
+ * Allows `{guideBase}` / `{quizBase}` prefix templates as well as literal `https:` / `obsidian:` URLs.
+ */
+export function isValidPackLinkHref(rawHref) {
+  if (typeof rawHref !== 'string') return false;
+  const trimmed = rawHref.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
+
+  if (trimmed.startsWith('{guideBase}') || trimmed.startsWith('{quizBase}')) {
+    const sample = trimmed
+      .replaceAll('{guideBase}', 'https://example.invalid')
+      .replaceAll('{quizBase}', 'https://example.invalid');
+    if (/\{[a-zA-Z0-9_]+\}/.test(sample)) return false;
+    return sanitizeAllowedHref(sample) !== null;
+  }
+
+  return sanitizeAllowedHref(trimmed) !== null;
+}
+
 /**
  * Validate a content pack JSON object (Design 5-4).
- * Ensures required metadata exists and no forbidden content fields leak.
+ * Ensures required metadata exists and rejects any link with a disallowed scheme.
  */
 export function validatePack(pack) {
   if (!pack || typeof pack !== 'object') {
@@ -16,6 +65,21 @@ export function validatePack(pack) {
   }
   if (!Array.isArray(pack.subjects) || !Array.isArray(pack.units)) {
     throw new Error('Content pack must include subjects and units arrays');
+  }
+  if (pack.defaultMinLine?.url != null && pack.defaultMinLine.url !== '') {
+    if (!sanitizeAllowedHref(pack.defaultMinLine.url)) {
+      throw new Error('Content pack contains disallowed link scheme in defaultMinLine.url');
+    }
+  }
+  for (const unit of pack.units) {
+    if (!unit || !Array.isArray(unit.links)) continue;
+    for (const link of unit.links) {
+      if (!link || !isValidPackLinkHref(link.href)) {
+        throw new Error(
+          `Content pack contains disallowed link scheme in unit ${unit.id || '(unknown)'}`
+        );
+      }
+    }
   }
   return pack;
 }
@@ -34,7 +98,7 @@ export async function loadPack(src) {
 
 /**
  * Resolve link template placeholders ({guideBase}, {quizBase}) against settings.links.
- * Returns null if a required base placeholder is not configured so unconfigured links are never rendered.
+ * Returns null if a required base placeholder is not configured or the resulting scheme is not https:/obsidian:.
  */
 export function resolveLinkHref(templateHref, linksSettings = {}) {
   if (typeof templateHref !== 'string' || !templateHref.trim()) return null;
@@ -57,12 +121,12 @@ export function resolveLinkHref(templateHref, linksSettings = {}) {
 
   // Reject unresolved placeholders
   if (/\{[a-zA-Z0-9_]+\}/.test(href)) return null;
-  return href;
+  return sanitizeAllowedHref(href);
 }
 
 /**
  * Build resolved external links for a session target (unit or task).
- * Only returns links that are configured/resolved.
+ * Only returns links that are configured/resolved and pass scheme validation.
  */
 export function resolveSessionLinks({ unit = null, task = null, settings = {} }) {
   const result = [];
@@ -80,19 +144,22 @@ export function resolveSessionLinks({ unit = null, task = null, settings = {} })
     }
   }
 
-  if (task?.links?.obsidian) {
+  const safeObsidian = sanitizeAllowedHref(task?.links?.obsidian);
+  const safeExternal = sanitizeAllowedHref(task?.links?.external);
+
+  if (safeObsidian) {
     result.push({
       type: 'obsidian',
       label: t('session.linkObsidian'),
-      href: task.links.obsidian,
-      external: false,
+      href: safeObsidian,
+      external: safeObsidian.toLowerCase().startsWith('https:'),
     });
-  } else if (task?.links?.external) {
+  } else if (safeExternal) {
     result.push({
       type: 'external',
       label: t('session.linkGuide'),
-      href: task.links.external,
-      external: true,
+      href: safeExternal,
+      external: safeExternal.toLowerCase().startsWith('https:'),
     });
   } else if (linksSettings.obsidianVault && task?.title) {
     const vault = encodeURIComponent(linksSettings.obsidianVault);

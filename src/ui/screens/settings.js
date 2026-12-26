@@ -1,4 +1,4 @@
-import { resolveTrackLabel, validatePack } from '../../content/loader.js';
+import { resolveTrackLabel, sanitizeAllowedHref, validatePack } from '../../content/loader.js';
 import { formatTimeHHMM } from '../../domain/daykey.js';
 import {
   importBackupText,
@@ -144,6 +144,7 @@ export function renderSettingsScreen(
 
   const page = document.createElement('div');
   page.className = 'settings-page';
+  const cleanups = [];
 
   // Header
   const header = document.createElement('header');
@@ -258,8 +259,10 @@ export function renderSettingsScreen(
     minUrlInput.placeholder = t('settings.minLineUrlPlaceholder');
     minUrlInput.value = settings.minLine?.url || '';
     minUrlInput.addEventListener('change', async () => {
+      const safeUrl = sanitizeAllowedHref(minUrlInput.value);
+      minUrlInput.value = safeUrl || '';
       await patchSettings(
-        { minLine: { ...(settings.minLine || {}), url: minUrlInput.value.trim() || null } },
+        { minLine: { ...(settings.minLine || {}), url: safeUrl } },
         { refresh: false, toast: true }
       );
     });
@@ -372,8 +375,11 @@ export function renderSettingsScreen(
       inp.placeholder = f.ph;
       inp.value = links[f.key] || '';
       inp.addEventListener('change', async () => {
+        const val =
+          f.type === 'url' ? sanitizeAllowedHref(inp.value) : inp.value.trim() || null;
+        if (f.type === 'url') inp.value = val || '';
         await patchSettings(
-          { links: { ...links, [f.key]: inp.value.trim() || null } },
+          { links: { ...links, [f.key]: val } },
           { refresh: false, toast: true }
         );
       });
@@ -452,6 +458,10 @@ export function renderSettingsScreen(
 
     // Pre-generate export File object ahead of user tap so iOS Safari can invoke navigator.share synchronously (Item 4)
     let preparedExport = prepareExportPackage(store);
+    const unsubscribeExportPrep = store.subscribe(() => {
+      preparedExport = prepareExportPackage(store);
+    });
+    cleanups.push(unsubscribeExportPrep);
 
     function handleExportClick() {
       const pkg = preparedExport;
@@ -767,5 +777,9 @@ export function renderSettingsScreen(
   }
 
   container.appendChild(page);
-  return { destroy() {} };
+  return {
+    destroy() {
+      for (const fn of cleanups) fn();
+    },
+  };
 }

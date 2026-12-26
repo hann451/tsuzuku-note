@@ -1,7 +1,8 @@
 import { loadPack } from './content/loader.js';
-import { formatLocalISO } from './domain/daykey.js';
+import { formatLocalISO, getDayKey } from './domain/daykey.js';
 import { clearDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { createId } from './domain/id.js';
+import { detectStaleSession } from './domain/session.js';
 import { t } from './i18n/ja.js';
 import { createRouter, navigate } from './router.js';
 import { store } from './store/index.js';
@@ -12,7 +13,7 @@ import { renderKitScreen } from './ui/screens/kit.js';
 import { renderMapScreen } from './ui/screens/map.js';
 import { renderPlanScreen } from './ui/screens/plan.js';
 import { renderRecordScreen } from './ui/screens/record.js';
-import { renderSessionScreen } from './ui/screens/session.js';
+import { openStaleSessionSheet, renderSessionScreen } from './ui/screens/session.js';
 import { renderSettingsScreen } from './ui/screens/settings.js';
 import { createShell } from './ui/screens/shell.js';
 import { renderTodayScreen } from './ui/screens/today.js';
@@ -23,6 +24,7 @@ let currentCleanup = null;
 let router = null;
 let waitingSw = null;
 let swReloading = false;
+let lastRenderedDayKey = null;
 
 function applyTheme(theme = 'system') {
   const root = document.documentElement;
@@ -196,6 +198,7 @@ function renderRoute(route) {
   const snap = store.snapshot();
   const settings = snap.settings || {};
   const activeSession = snap.activeSession;
+  lastRenderedDayKey = getDayKey(new Date(), settings.dayStartHour ?? 4);
 
   applyTheme(settings.theme);
 
@@ -320,6 +323,51 @@ function renderCurrentRoute() {
   renderRoute(router.getCurrent());
 }
 
+function handleSessionFinished() {
+  if (router && router.getCurrent() === '/today') {
+    renderCurrentRoute();
+  } else {
+    navigate('/today');
+  }
+}
+
+function checkGlobalStaleSession() {
+  const snap = store.snapshot();
+  const activeSession = snap.activeSession;
+  const staleMin = snap.settings?.session?.staleMin ?? 120;
+  const status = detectStaleSession(activeSession, { staleMin });
+  if (!status.isStale) return false;
+
+  return openStaleSessionSheet({
+    activeSession,
+    lastActivityAtMs: status.lastActivityAtMs,
+    staleMin: status.staleMin,
+    store,
+    pack: loadedPack,
+    onContinue: async () => {
+      await touchActiveSessionActivity();
+      if (router && router.getCurrent() !== '/session') {
+        renderCurrentRoute();
+      }
+    },
+    onSessionFinished: handleSessionFinished,
+    onSessionUndone: () => renderCurrentRoute(),
+  });
+}
+
+function handleAppVisible() {
+  if (document.visibilityState !== 'visible') return;
+  const snap = store.snapshot();
+  const dayStartHour = snap.settings?.dayStartHour ?? 4;
+  const currentDayKey = getDayKey(new Date(), dayStartHour);
+  if (lastRenderedDayKey && currentDayKey !== lastRenderedDayKey) {
+    if (router && router.getCurrent() !== '/session') {
+      renderCurrentRoute();
+    }
+  }
+  checkGlobalStaleSession();
+}
+
 async function bootstrap() {
   initPressFeedback();
   await store.init();
@@ -337,6 +385,11 @@ async function bootstrap() {
     renderRoute(route);
   });
   router.start();
+
+  // Global stale session check on startup and whenever returning to foreground (Design 1-2)
+  checkGlobalStaleSession();
+  document.addEventListener('visibilitychange', handleAppVisible);
+  window.addEventListener('focus', handleAppVisible);
 
   registerServiceWorker();
 }

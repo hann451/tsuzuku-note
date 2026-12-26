@@ -33,11 +33,19 @@ export function getSessionDurationMin(session) {
 }
 
 /**
- * Compute the "前回ここまで" (Resume) card from latest session with nextStep whose target is not completed.
+ * Compute the "前回ここまで" (Resume) card from the latest targeted session
+ * (ref.type is 'unit' or 'task' with a non-empty nextStep) whose target is not completed.
+ * Minimal-line sessions, manual logs (ref: null), or blank-nextStep sessions never hide an earlier resume card.
  */
 export function computeResumeCard({ sessions = [], tasks = [], unitProgress = [], pack = null }) {
   const validSessions = sessions
-    .filter((s) => s && !s.deletedAt)
+    .filter((s) => {
+      if (!s || s.deletedAt) return false;
+      const ref = s.ref;
+      if (!ref || (ref.type !== 'unit' && ref.type !== 'task') || !ref.id) return false;
+      const nextStep = typeof s.nextStep === 'string' ? s.nextStep.trim() : '';
+      return nextStep.length > 0;
+    })
     .slice()
     .sort((a, b) => {
       const ta = new Date(a.endedAt || a.createdAt || 0).getTime();
@@ -48,11 +56,8 @@ export function computeResumeCard({ sessions = [], tasks = [], unitProgress = []
   const latest = validSessions[0];
   if (!latest) return null;
 
-  const nextStep = typeof latest.nextStep === 'string' ? latest.nextStep.trim() : '';
-  if (!nextStep) return null;
-
+  const nextStep = latest.nextStep.trim();
   const ref = latest.ref;
-  if (!ref || (ref.type !== 'unit' && ref.type !== 'task')) return null;
 
   if (ref.type === 'task') {
     const task = tasks.find((tk) => tk && !tk.deletedAt && tk.id === ref.id);

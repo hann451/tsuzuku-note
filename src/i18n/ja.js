@@ -23,7 +23,7 @@ export const strings = {
   },
   today: {
     demoBanner: 'サンプル表示中',
-    demoClear: '自分のデータで始める',
+    demoClear: 'サンプルだけ消す',
     homeScreenHint: 'データはこの端末の中だけに保存されます。Safariのタブのままだと約7日で消えることがあるため、ホーム画面に追加して使ってください。',
     examCountdown: '試験まで{days}日',
     todayTotal: '今日 {duration}',

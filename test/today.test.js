@@ -145,6 +145,71 @@ test('computeResumeCard: hidden when target is completed or nextStep is blank', 
   assert.equal(computeResumeCard({ sessions: [sBlank], tasks: [], pack: samplePack }), null);
 });
 
+test('P0-2: computeResumeCard ignores minline, manual (ref:null), and blank-nextStep sessions so previous card persists', () => {
+  const prevUnitSession = {
+    id: 's_unit_prev',
+    trackId: 'exam',
+    ref: { type: 'unit', id: 'u-1', packId: 'sample-exam' },
+    endedAt: '2026-12-25T22:00:00+09:00',
+    nextStep: '2の補数の練習から',
+    position: 'p.42',
+  };
+  const minlineSession = {
+    id: 's_minline',
+    trackId: 'exam',
+    ref: { type: 'minline', id: 'minline' },
+    endedAt: '2026-12-26T08:00:00+09:00',
+    nextStep: '何かメモ',
+  };
+  const manualSession = {
+    id: 's_manual',
+    trackId: 'exam',
+    ref: null,
+    endedAt: '2026-12-26T09:00:00+09:00',
+    nextStep: '後付け記録メモ',
+    source: 'manual',
+  };
+  const blankNextStepSession = {
+    id: 's_blank_after',
+    trackId: 'exam',
+    ref: { type: 'unit', id: 'u-2', packId: 'sample-exam' },
+    endedAt: '2026-12-26T10:00:00+09:00',
+    nextStep: '   ',
+  };
+
+  // After minimal line only
+  const afterMinline = computeResumeCard({
+    sessions: [prevUnitSession, minlineSession],
+    tasks: [],
+    unitProgress: [],
+    pack: samplePack,
+  });
+  assert.ok(afterMinline);
+  assert.equal(afterMinline.ref.id, 'u-1');
+  assert.equal(afterMinline.nextStep, '2の補数の練習から');
+
+  // After manual record (ref: null)
+  const afterManual = computeResumeCard({
+    sessions: [prevUnitSession, manualSession],
+    tasks: [],
+    unitProgress: [],
+    pack: samplePack,
+  });
+  assert.ok(afterManual);
+  assert.equal(afterManual.ref.id, 'u-1');
+
+  // After blank nextStep session + all three combined
+  const afterAll = computeResumeCard({
+    sessions: [prevUnitSession, minlineSession, manualSession, blankNextStepSession],
+    tasks: [],
+    unitProgress: [],
+    pack: samplePack,
+  });
+  assert.ok(afterAll);
+  assert.equal(afterAll.ref.id, 'u-1');
+  assert.equal(afterAll.nextStep, '2の補数の練習から');
+});
+
 test('computeUrgentDeadlineOverflow: detects >displayed incomplete assignments due within 48 hours', () => {
   const todayKey = '2026-12-26';
   const tasks = [

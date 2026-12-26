@@ -1,5 +1,6 @@
 import { addDays, formatLocalISO, getDayKey } from './daykey.js';
 import { USER_ID } from '../store/adapters/local.js';
+import { COLLECTIONS } from '../store/migrate.js';
 
 /**
  * Seed fictional first-run demo data if the user has never initialized or cleared demo mode.
@@ -36,6 +37,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     {
       id: 't_demo_01',
       userId: USER_ID,
+      demo: true,
       trackId: 'assignment',
       title: 'レポート第3回',
       dueOn: addDays(todayKey, 2),
@@ -52,6 +54,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     {
       id: 't_demo_02',
       userId: USER_ID,
+      demo: true,
       trackId: 'assignment',
       title: '演習プリント提出',
       dueOn: addDays(todayKey, 5),
@@ -68,6 +71,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     {
       id: 't_demo_03',
       userId: USER_ID,
+      demo: true,
       trackId: 'research',
       title: 'サンプル研究テーマ',
       dueOn: null,
@@ -98,6 +102,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     await store.put('unitProgress', {
       id: `${packId}:${u1.id}`,
       userId: USER_ID,
+      demo: true,
       packId,
       unitId: u1.id,
       status: 'learning',
@@ -112,6 +117,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     await store.put('sessions', {
       id: 's_demo_01',
       userId: USER_ID,
+      demo: true,
       trackId: 'exam',
       ref: { type: 'unit', id: u1.id, packId },
       startedAt: yStartIso,
@@ -133,6 +139,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     await store.put('unitProgress', {
       id: `${packId}:${u2.id}`,
       userId: USER_ID,
+      demo: true,
       packId,
       unitId: u2.id,
       status: 'reviewing',
@@ -149,6 +156,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
     await store.put('unitProgress', {
       id: `${packId}:${u4.id}`,
       userId: USER_ID,
+      demo: true,
       packId,
       unitId: u4.id,
       status: 'mastered',
@@ -166,9 +174,17 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
 }
 
 /**
- * Wipe demo records cleanly and transition into an empty personal workspace.
+ * Soft-delete ONLY demo-seeded records (demo: true) via deletedAt tombstones,
+ * preserving all user-created and imported records intact.
  */
 export async function clearDemoData(store) {
-  await store.clearAllData({ keepSettings: true });
+  for (const col of COLLECTIONS) {
+    const records = await store.list(col);
+    for (const rec of records) {
+      if (rec && rec.demo === true) {
+        await store.remove(col, rec.id);
+      }
+    }
+  }
   await store.putMeta({ demoMode: false, demoCleared: true });
 }

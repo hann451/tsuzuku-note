@@ -1,3 +1,5 @@
+import { sanitizeAllowedHref } from '../content/loader.js';
+
 export const CURRENT_SCHEMA_VERSION = 1;
 
 export const COLLECTIONS = ['tasks', 'sessions', 'unitProgress', 'dayLogs'];
@@ -6,6 +8,38 @@ function toTimestamp(iso) {
   if (!iso) return 0;
   const ms = Date.parse(iso);
   return Number.isNaN(ms) ? 0 : ms;
+}
+
+function sanitizeTaskLinks(rec) {
+  if (!rec || typeof rec !== 'object') return rec;
+  if (!rec.links || typeof rec.links !== 'object') return rec;
+  return {
+    ...rec,
+    links: {
+      ...rec.links,
+      obsidian: sanitizeAllowedHref(rec.links.obsidian),
+      external: sanitizeAllowedHref(rec.links.external),
+    },
+  };
+}
+
+function sanitizeSettingsLinks(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  const next = { ...settings };
+  if (next.links && typeof next.links === 'object') {
+    next.links = {
+      ...next.links,
+      quizBase: sanitizeAllowedHref(next.links.quizBase),
+      guideBase: sanitizeAllowedHref(next.links.guideBase),
+    };
+  }
+  if (next.minLine && typeof next.minLine === 'object') {
+    next.minLine = {
+      ...next.minLine,
+      url: sanitizeAllowedHref(next.minLine.url),
+    };
+  }
+  return next;
 }
 
 /**
@@ -61,17 +95,18 @@ export function mergeSettings(existing, incoming) {
 }
 
 /**
- * Migrate an exported payload or local store snapshot up to CURRENT_SCHEMA_VERSION.
+ * Migrate an exported payload or local store snapshot up to CURRENT_SCHEMA_VERSION,
+ * stripping disallowed link schemes (only https: and obsidian: are retained).
  */
 export function migrateData(payload) {
   const version = payload?.meta?.schemaVersion ?? payload?.schemaVersion ?? 1;
   const result = {
     meta: { ...(payload?.meta || {}), schemaVersion: CURRENT_SCHEMA_VERSION },
-    tasks: Array.isArray(payload?.tasks) ? payload.tasks : [],
+    tasks: Array.isArray(payload?.tasks) ? payload.tasks.map(sanitizeTaskLinks) : [],
     sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
     unitProgress: Array.isArray(payload?.unitProgress) ? payload.unitProgress : [],
     dayLogs: Array.isArray(payload?.dayLogs) ? payload.dayLogs : [],
-    settings: payload?.settings || null,
+    settings: sanitizeSettingsLinks(payload?.settings || null),
   };
 
   if (version < 1) {

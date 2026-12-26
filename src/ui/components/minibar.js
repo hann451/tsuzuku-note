@@ -1,18 +1,9 @@
 import { formatElapsed } from '../../domain/daykey.js';
+import { computeActiveElapsedMs } from '../../domain/session.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape } from '../icon.js';
 
-/**
- * Compute elapsed milliseconds directly from wall-clock timestamps (never accumulated via setInterval).
- */
-export function computeActiveElapsedMs(activeSession, nowMs = Date.now()) {
-  if (!activeSession) return 0;
-  const startedAtMs = Number(activeSession.startedAtMs) || Date.parse(activeSession.startedAt) || nowMs;
-  const pausedMs = Number(activeSession.pausedMs) || 0;
-  const currentPause =
-    activeSession.pausedAtMs != null ? Math.max(0, nowMs - Number(activeSession.pausedAtMs)) : 0;
-  return Math.max(0, nowMs - startedAtMs - pausedMs - currentPause);
-}
+export { computeActiveElapsedMs };
 
 /**
  * Mount the running session mini-bar above the tab bar.

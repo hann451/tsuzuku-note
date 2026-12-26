@@ -1,4 +1,4 @@
-import { resolveSessionLinks, resolveTrackLabel } from '../../content/loader.js';
+import { resolveSessionLinks, resolveTrackLabel, sanitizeAllowedHref } from '../../content/loader.js';
 import {
   formatDurationJa,
   formatElapsed,
@@ -10,13 +10,80 @@ import {
   getDurationMinutesFloor,
 } from '../../domain/daykey.js';
 import { applyReviewRating } from '../../domain/review.js';
+import { computeActiveElapsedMs, isCompactLandscape } from '../../domain/session.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape } from '../icon.js';
-import { computeActiveElapsedMs } from '../components/minibar.js';
 import { openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
 import { renderClockMode } from './clock.js';
+
+let staleSheetOpen = false;
+
+/**
+ * Open the Stale Session confirmation sheet (Design 1-2) from any route.
+ * Guarded by module-level staleSheetOpen so concurrent bootstrap/visibility events never stack sheets.
+ */
+export function openStaleSessionSheet({
+  activeSession,
+  lastActivityAtMs,
+  staleMin,
+  store,
+  pack,
+  onContinue,
+  onSessionFinished,
+  onSessionUndone = null,
+}) {
+  if (staleSheetOpen || !activeSession) return false;
+  staleSheetOpen = true;
+  openSheet({
+    title: t('session.staleTitle'),
+    dismissible: false,
+    onClose: () => {
+      staleSheetOpen = false;
+    },
+    content: ({ close }) => {
+      const col = document.createElement('div');
+      col.className = 'sheet-actions-col';
+      col.style.gap = '12px';
+
+      const desc = document.createElement('p');
+      desc.className = 't-subhead';
+      desc.textContent = t('session.staleBody', { minutes: staleMin });
+
+      const contBtn = document.createElement('button');
+      contBtn.type = 'button';
+      contBtn.className = 'btn btn-primary btn-lg pressable';
+      contBtn.textContent = t('session.staleContinue');
+      contBtn.addEventListener('click', async () => {
+        if (onContinue) await onContinue();
+        close('continue');
+      });
+
+      const endAtBtn = document.createElement('button');
+      endAtBtn.type = 'button';
+      endAtBtn.className = 'btn btn-secondary btn-lg pressable';
+      endAtBtn.textContent = t('session.staleEndAt', {
+        time: formatTimeJa(new Date(lastActivityAtMs)),
+      });
+      endAtBtn.addEventListener('click', () => {
+        close('end-at');
+        openReflectionSheet({
+          activeSession,
+          endedAtMs: lastActivityAtMs,
+          store,
+          pack,
+          onSaved: onSessionFinished,
+          onUndo: onSessionUndone,
+        });
+      });
+
+      col.append(desc, contBtn, endAtBtn);
+      return col;
+    },
+  });
+  return true;
+}
 
 /**
  * Open the Reflection Sheet (Design 1-2a) when ending a session.
@@ -465,9 +532,11 @@ export function renderSessionScreen(
     const linksWrap = document.createElement('div');
     linksWrap.className = 'session-links';
     for (const link of links) {
+      const safeHref = sanitizeAllowedHref(link.href);
+      if (!safeHref) continue;
       const a = document.createElement('a');
       a.className = 'session-link-btn pressable pressable-surface';
-      a.href = link.href;
+      a.href = safeHref;
       if (link.external) {
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
@@ -479,7 +548,9 @@ export function renderSessionScreen(
       a.addEventListener('click', () => onTouchActivity());
       linksWrap.appendChild(a);
     }
-    center.appendChild(linksWrap);
+    if (linksWrap.childElementCount > 0) {
+      center.appendChild(linksWrap);
+    }
   }
 
   sessionBody.appendChild(center);
@@ -545,11 +616,8 @@ export function renderSessionScreen(
   let manualExitedInLandscape = false;
   let enteredManually = false;
 
-  function isCompactLandscape() {
-    return (
-      window.innerWidth > window.innerHeight &&
-      Math.min(window.innerWidth, window.innerHeight) < 600
-    );
+  function checkCompactLandscapeNow() {
+    return isCompactLandscape(window.innerWidth, window.innerHeight);
   }
 
   function enterClockMode({ manual = false } = {}) {
@@ -563,7 +631,7 @@ export function renderSessionScreen(
       store,
       pack,
       onExitClock: () => {
-        if (isCompactLandscape()) {
+        if (checkCompactLandscapeNow()) {
           manualExitedInLandscape = true;
         }
         enteredManually = false;
@@ -609,7 +677,7 @@ export function renderSessionScreen(
   function checkAutoClock() {
     const autoOn = settings?.session?.autoClockOnLandscape !== false;
     if (!autoOn) return;
-    if (isCompactLandscape()) {
+    if (checkCompactLandscapeNow()) {
       if (!manualExitedInLandscape && !clockHandle) {
         enterClockMode({ manual: false });
       }
@@ -621,77 +689,13 @@ export function renderSessionScreen(
     }
   }
 
-  // Stale session detection (Design 1-2: elapsed >= staleMin AND idle >= staleMin)
-  let staleSheetOpen = false;
-  function checkStale() {
-    if (staleSheetOpen) return;
-    const cur = getLatestSession();
-    if (!cur || cur.pausedAtMs != null) return;
-    const staleMin = settings?.session?.staleMin ?? 120;
-    const staleMs = staleMin * 60000;
-    const nowMs = Date.now();
-    const elapsedMs = computeActiveElapsedMs(cur, nowMs);
-    const lastAct = Number(cur.lastActivityAtMs) || Number(cur.startedAtMs) || nowMs;
-    const idleMs = nowMs - lastAct;
-
-    if (elapsedMs >= staleMs && idleMs >= staleMs) {
-      staleSheetOpen = true;
-      openSheet({
-        title: t('session.staleTitle'),
-        dismissible: false,
-        onClose: () => {
-          staleSheetOpen = false;
-        },
-        content: ({ close }) => {
-          const col = document.createElement('div');
-          col.className = 'sheet-actions-col';
-          col.style.gap = '12px';
-
-          const desc = document.createElement('p');
-          desc.className = 't-subhead';
-          desc.textContent = t('session.staleBody', { minutes: staleMin });
-
-          const contBtn = document.createElement('button');
-          contBtn.type = 'button';
-          contBtn.className = 'btn btn-primary btn-lg pressable';
-          contBtn.textContent = t('session.staleContinue');
-          contBtn.addEventListener('click', async () => {
-            await onTouchActivity();
-            close('continue');
-          });
-
-          const endAtBtn = document.createElement('button');
-          endAtBtn.type = 'button';
-          endAtBtn.className = 'btn btn-secondary btn-lg pressable';
-          endAtBtn.textContent = t('session.staleEndAt', { time: formatTimeJa(new Date(lastAct)) });
-          endAtBtn.addEventListener('click', () => {
-            close('end-at');
-            openReflectionSheet({
-              activeSession: cur,
-              endedAtMs: lastAct,
-              store,
-              pack,
-              onSaved: onSessionFinished,
-              onUndo: onSessionUndone,
-            });
-          });
-
-          col.append(desc, contBtn, endAtBtn);
-          return col;
-        },
-      });
-    }
-  }
-
   function handleVisibility() {
     if (document.visibilityState === 'visible') {
       renderClock();
-      checkStale();
     }
   }
 
   renderClock();
-  checkStale();
   checkAutoClock();
 
   const tickId = setInterval(renderClock, 250);

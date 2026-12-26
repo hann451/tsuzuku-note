@@ -1,3 +1,4 @@
+import { sanitizeAllowedHref } from '../content/loader.js';
 import { diffDays } from './daykey.js';
 
 /**
@@ -113,6 +114,11 @@ export function normalizeObsidianInput(rawInput, defaultVault = null) {
   const text = typeof rawInput === 'string' ? rawInput.trim() : '';
   if (!text) return null;
 
+  // Reject disallowed URI schemes (javascript:, data:, http:, etc.)
+  if (/^(javascript|data|vbscript|file|blob|http):/i.test(text)) {
+    return null;
+  }
+
   if (/^obsidian:\/\//i.test(text)) {
     try {
       const url = new URL(text);
@@ -120,14 +126,14 @@ export function normalizeObsidianInput(rawInput, defaultVault = null) {
         const vault = url.searchParams.get('vault');
         const file = url.searchParams.get('file');
         if (file) {
-          return buildObsidianUri(vault || '', file);
+          return sanitizeAllowedHref(buildObsidianUri(vault || '', file));
         }
       }
-      return text;
+      return sanitizeAllowedHref(text);
     } catch {
-      return text;
+      return null;
     }
   }
 
-  return buildObsidianUri(defaultVault || '', text);
+  return sanitizeAllowedHref(buildObsidianUri(defaultVault || '', text));
 }

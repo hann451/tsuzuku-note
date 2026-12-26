@@ -1,4 +1,4 @@
-import { resolveLinkHref, resolveTrackLabel } from '../../content/loader.js';
+import { resolveLinkHref, resolveTrackLabel, sanitizeAllowedHref } from '../../content/loader.js';
 import {
   addDays,
   diffDays,
@@ -244,9 +244,11 @@ function createUnitDetailContent({
     const linkList = document.createElement('div');
     linkList.className = 'unit-links-row';
     for (const link of resolvedLinks) {
+      const safeHref = sanitizeAllowedHref(link.href);
+      if (!safeHref) continue;
       const a = document.createElement('a');
       a.className = 'session-link-btn pressable pressable-surface';
-      a.href = link.href;
+      a.href = safeHref;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       a.append(

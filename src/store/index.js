@@ -200,7 +200,7 @@ export function createStore(adapter = createLocalAdapter()) {
     async exportAll() {
       const meta = adapter.readMetaSync();
       const exportedAt = formatLocalISO(new Date());
-      const payload = {
+      return {
         meta: {
           schemaVersion: CURRENT_SCHEMA_VERSION,
           userId: USER_ID,
@@ -217,11 +217,6 @@ export function createStore(adapter = createLocalAdapter()) {
         dayLogs: adapter.readCollectionSync('dayLogs'),
         settings: adapter.readSettingsSync(),
       };
-      // Record lastExportAt in settings
-      const settings = adapter.readSettingsSync();
-      adapter.writeSettingsSync({ ...settings, lastExportAt: exportedAt });
-      emit({ type: 'export', exportedAt });
-      return payload;
     },
 
     async importAll(rawFile, mode = 'merge') {
@@ -233,6 +228,10 @@ export function createStore(adapter = createLocalAdapter()) {
         mode,
         collections: {},
       };
+
+      // Always exit demo mode and strip demo-seeded records before importing real data
+      const prevMeta = adapter.readMetaSync();
+      adapter.writeMetaSync({ ...prevMeta, demoMode: false, demoCleared: true });
 
       if (mode === 'replace') {
         for (const col of COLLECTIONS) {
@@ -254,7 +253,9 @@ export function createStore(adapter = createLocalAdapter()) {
         adapter.writeActiveSessionSync(null);
       } else {
         for (const col of COLLECTIONS) {
-          const existing = adapter.readCollectionSync(col);
+          const existing = adapter
+            .readCollectionSync(col)
+            .filter((r) => r && r.demo !== true);
           const { records, stats } = mergeRecords(existing, migrated[col]);
           adapter.writeCollectionSync(col, records);
           report.collections[col] = { ...stats, total: records.length };

@@ -1,3 +1,4 @@
+import { sanitizeAllowedHref } from '../../content/loader.js';
 import {
   diffDays,
   formatLocalISO,
@@ -166,10 +167,11 @@ function createTaskDetailContent({
     : t('plan.fieldObsidianHelpNoVault');
   obsField.append(obsLabel, obsInput, obsHelp);
 
-  if (task.links?.obsidian) {
+  const safeObsidianHref = sanitizeAllowedHref(task.links?.obsidian);
+  if (safeObsidianHref) {
     const openLink = document.createElement('a');
     openLink.className = 'session-link-btn pressable pressable-surface';
-    openLink.href = task.links.obsidian;
+    openLink.href = safeObsidianHref;
     openLink.append(
       document.createTextNode(t('plan.openObsidian')),
       createIcon('arrow-up-right', { size: 16 })
