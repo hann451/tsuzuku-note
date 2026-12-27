@@ -1,6 +1,6 @@
 import { resolveTrackLabel } from '../content/loader.js';
 import { formatDurationJa } from './daykey.js';
-import { getSessionDurationMin, getSessionEffectiveMs } from './today.js';
+import { getSessionEffectiveMs } from './today.js';
 import { t } from '../i18n/ja.js';
 
 function resolveSessionTitle(session, { tasks = [], pack = null, settings = {} }) {
@@ -62,22 +62,21 @@ export function generateDailyMarkdown({
     if (!trackOrder.includes(tr)) trackOrder.push(tr);
   }
 
-  let totalMin = 0;
+  let totalSec = 0;
   let anySubMinute = false;
 
   for (const tr of trackOrder) {
     const list = grouped.get(tr);
     if (!list || list.length === 0) continue;
 
-    let trackMin = 0;
+    let trackSec = 0;
     let trackHasMs = false;
     const titles = [];
     let latestNextStep = null;
 
     for (const s of list) {
-      const m = getSessionDurationMin(s);
       const ms = getSessionEffectiveMs(s);
-      trackMin += m;
+      trackSec += Math.floor(ms / 1000);
       if (ms > 0) trackHasMs = true;
 
       const title = resolveSessionTitle(s, { tasks, pack, settings });
@@ -89,7 +88,8 @@ export function generateDailyMarkdown({
       }
     }
 
-    totalMin += trackMin;
+    totalSec += trackSec;
+    const trackMin = Math.floor(trackSec / 60);
     if (trackMin === 0 && trackHasMs) anySubMinute = true;
 
     const label = resolveTrackLabel(tr, settings, pack);
@@ -99,6 +99,7 @@ export function generateDailyMarkdown({
     lines.push(`- ${label} ${durStr}${titlePart}${nextPart}`);
   }
 
+  const totalMin = Math.floor(totalSec / 60);
   const totalStr =
     totalMin === 0 && anySubMinute ? t('time.underOneMinute') : formatDurationJa(totalMin);
   lines.push(t('record.markdownTotal', { duration: totalStr }));

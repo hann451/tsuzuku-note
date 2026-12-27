@@ -22,7 +22,7 @@ export function createDefaultSettings() {
     examDate: null,
     minLine: { label: null, minutes: 5, url: null },
     links: { quizBase: null, guideBase: null, obsidianVault: null },
-    session: { staleMin: 120, autoClockOnLandscape: true },
+    session: { staleMin: 120, autoClockOnLandscape: true, keepScreenAwake: false },
     dayStartHour: 4,
     theme: 'system',
     contentPacks: [{ packId: 'fe-sample', src: './content/packs/fe-sample.json' }],
@@ -174,6 +174,18 @@ export function createLocalAdapter({ storage = null, navigatorObj = null } = {})
         removeKey('customPack');
       } else {
         writeJSON('customPack', pack);
+      }
+    },
+
+    readPreImportBackupSync() {
+      return readJSON('preImportBackup', null);
+    },
+
+    writePreImportBackupSync(backup) {
+      if (backup == null) {
+        removeKey('preImportBackup');
+      } else {
+        writeJSON('preImportBackup', backup);
       }
     },
 

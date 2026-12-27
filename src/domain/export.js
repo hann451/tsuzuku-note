@@ -5,10 +5,31 @@ import { USER_ID } from '../store/adapters/local.js';
 
 /**
  * Validate an imported JSON backup file before passing to store.importAll.
+ * Requires meta.app.name === 'つづくノート', valid schemaVersion <= CURRENT_SCHEMA_VERSION,
+ * and at least one collection array (P0-1).
  */
 export function validateExportPayload(data) {
-  if (!data || typeof data !== 'object') {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('JSONデータの形式が正しくありません');
+  }
+  const meta = data.meta;
+  if (!meta || typeof meta !== 'object') {
+    throw new Error('つづくノートのバックアップ形式ではありません（meta が見つかりません）');
+  }
+  if (meta.app?.name !== t('app.name')) {
+    throw new Error(`つづくノートのバックアップファイルではありません`);
+  }
+  if (
+    typeof meta.schemaVersion !== 'number' ||
+    !Number.isInteger(meta.schemaVersion) ||
+    meta.schemaVersion < 1
+  ) {
+    throw new Error('バックアップの形式バージョン（schemaVersion）が不正です');
+  }
+  if (meta.schemaVersion > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `新しい版のアプリ（v${meta.schemaVersion}）で書き出されたファイルのため読み込めません`
+    );
   }
   const hasAnyCollection =
     Array.isArray(data.tasks) ||
@@ -23,17 +44,41 @@ export function validateExportPayload(data) {
 }
 
 /**
+ * Summarize active (non-deleted, non-demo) record counts for a backup or store snapshot.
+ */
+export function summarizePayloadCounts(data) {
+  const countActive = (arr) =>
+    Array.isArray(arr)
+      ? arr.filter((r) => r && !r.deletedAt && r.demo !== true).length
+      : 0;
+  const tasks = countActive(data?.tasks);
+  const todos = countActive(data?.todos);
+  const sessions = countActive(data?.sessions);
+  const unitProgress = countActive(data?.unitProgress);
+  return {
+    exportedAt: data?.meta?.exportedAt || null,
+    tasks,
+    todos,
+    sessions,
+    unitProgress,
+    total: tasks + todos + sessions + unitProgress,
+    hasCustomPack: Boolean(data?.customPack),
+  };
+}
+
+/**
  * Build default backup filename using local dayKey (never toISOString().slice(0,10)).
  */
 export function buildBackupFilename(now = new Date(), dayStartHour = 4) {
   const dayKey = getDayKey(now, dayStartHour);
-  return `studyplan-backup-${dayKey}.json`;
+  return `tsuzuku-note-backup-${dayKey}.json`;
 }
 
 /**
  * Build export JSON payload synchronously from a store snapshot.
  */
 export function buildExportPayload(snap, exportedAt = formatLocalISO(new Date())) {
+  const customPack = snap?.customPack || null;
   return {
     meta: {
       schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -51,6 +96,7 @@ export function buildExportPayload(snap, exportedAt = formatLocalISO(new Date())
     dayLogs: Array.isArray(snap?.dayLogs) ? snap.dayLogs : [],
     todos: Array.isArray(snap?.todos) ? snap.todos : [],
     settings: snap?.settings || {},
+    ...(customPack ? { customPack } : {}),
   };
 }
 
@@ -147,19 +193,19 @@ function triggerBlobDownload(json, filename) {
 }
 
 async function runFallbackExport(store, pkg) {
-  const copied = await copyJsonToClipboard(pkg.json);
-  // Also trigger file download on non-iOS browsers so desktop round-trip file export works
+  // On non-iOS browsers, trigger file download; on all browsers copy JSON as fallback
   const downloaded = !isIOSBrowser() ? triggerBlobDownload(pkg.json, pkg.filename) : false;
+  const copied = await copyJsonToClipboard(pkg.json);
 
-  if (copied) {
-    await store.markExported(pkg.exportedAt);
-    return { method: 'clipboard', filename: pkg.filename, downloaded };
-  }
+  // Only mark exported when a file download actually happened (P1-3: clipboard copy alone does NOT clear warning)
   if (downloaded) {
     await store.markExported(pkg.exportedAt);
-    return { method: 'download', filename: pkg.filename, downloaded: true };
+    return { method: 'download', filename: pkg.filename, downloaded: true, copied };
   }
-  return { method: 'failed', filename: pkg.filename, downloaded: false };
+  if (copied) {
+    return { method: 'clipboard', filename: pkg.filename, downloaded: false, copied: true };
+  }
+  return { method: 'failed', filename: pkg.filename, downloaded: false, copied: false };
 }
 
 /**

@@ -192,10 +192,10 @@ test('todos merge/replace and export/import: newer updatedAt wins and tombstones
   assert.equal(exported.todos.length, 2);
   assert.ok(exported.todos.find((r) => r.id === 'td_del')?.deletedAt);
 
-  // buildExportPayload and validateExportPayload support todos-only payloads
+  // buildExportPayload and validateExportPayload support todos-only payloads with valid meta
   const built = buildExportPayload(storeA.snapshot(), '2026-12-26T13:00:00+09:00');
   assert.equal(built.todos.length, 2);
-  assert.doesNotThrow(() => validateExportPayload({ todos: built.todos }));
+  assert.doesNotThrow(() => validateExportPayload({ meta: built.meta, todos: built.todos }));
 
   // Device B has older td_1, older active td_del, and its own td_b_only
   const storeB = createStore(createLocalAdapter({ storage: createMockStorage() }));
@@ -263,4 +263,36 @@ test('todos merge/replace and export/import: newer updatedAt wins and tombstones
   );
   const replaced = await storeB.list('todos');
   assert.deepEqual(replaced.map((r) => r.id), ['td_rep']);
+});
+
+test('P1-2 (Audit): migrateData & importAll strip active demo records while preserving demo tombstones', async () => {
+  const payloadWithDemo = {
+    meta: { schemaVersion: 2, app: { name: 'つづくノート', version: '0.1.0' } },
+    tasks: [
+      { id: 't_demo_active', demo: true, title: '混入サンプル', status: 'open', deletedAt: null },
+      { id: 't_demo_tomb', demo: true, title: '削除済みサンプル', status: 'open', deletedAt: '2026-12-25T10:00:00+09:00', updatedAt: '2026-12-25T10:00:00+09:00' },
+      { id: 't_real', title: '本番課題', status: 'open', deletedAt: null, updatedAt: '2026-12-26T10:00:00+09:00' },
+    ],
+    sessions: [
+      { id: 's_demo_active', demo: true, dayKey: '2026-12-25', deletedAt: null },
+    ],
+    unitProgress: [],
+    dayLogs: [],
+    todos: [],
+  };
+
+  const migrated = migrateData(payloadWithDemo);
+  assert.deepEqual(
+    migrated.tasks.map((r) => r.id),
+    ['t_demo_tomb', 't_real']
+  );
+  assert.equal(migrated.sessions.length, 0);
+
+  const store = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await store.init();
+  await store.importAll(payloadWithDemo, 'replace');
+  assert.deepEqual((await store.list('tasks')).map((r) => r.id), ['t_real']);
+  const allTasks = await store.list('tasks', { includeDeleted: true });
+  assert.ok(allTasks.find((r) => r.id === 't_demo_tomb')?.deletedAt);
+  assert.equal(allTasks.find((r) => r.id === 't_demo_active'), undefined);
 });

@@ -5,6 +5,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
+  collectContentAssets,
   collectShellAssets,
   computeExpectedSwManifest,
   parseSwManifest,
@@ -37,13 +38,20 @@ test('P1-7: sw.js SHELL_ASSETS matches all real files under src/ and SHELL_CACHE
     assert.ok(fs.existsSync(abs), `SHELL_ASSETS entry does not exist on disk: ${asset}`);
   }
 
-  // Every .js file under src/ must be included in SHELL_ASSETS
+  // Every .js file under src/ must be included in SHELL_ASSETS, and bundled packs in CONTENT_ASSETS
   const expectedAssets = collectShellAssets(rootDir);
   assert.deepEqual(
     parsed.assets,
     expectedAssets,
     'SHELL_ASSETS in sw.js does not match workspace files; run `npm run sw:update`'
   );
+  const expectedContentAssets = collectContentAssets(rootDir);
+  assert.deepEqual(
+    parsed.contentAssets,
+    expectedContentAssets,
+    'CONTENT_ASSETS in sw.js does not match content/packs/*.json; run `npm run sw:update`'
+  );
+  assert.ok(parsed.contentAssets.includes('./content/packs/fe-sample.json'));
 });
 
 test('P1-7: sw.js uses network-first for index.html and navigation requests with offline cache fallback', async () => {
@@ -140,7 +148,7 @@ test('Brief 10 (B-1): sw.js install precaches with cache:reload and message hand
   assert.equal(updateSwFile(rootDir, { checkOnly: true }).changed, false);
 
   const listeners = new Map();
-  let addedRequests = null;
+  const addedByCache = new Map();
   let skipWaitingCalled = false;
 
   const sandbox = {
@@ -163,10 +171,10 @@ test('Brief 10 (B-1): sw.js install precaches with cache:reload and message hand
     },
     caches: {
       async open(name) {
-        assert.equal(name, parsed.cacheName);
+        assert.ok(name === parsed.cacheName || name === 'content-v1', `Unexpected cache: ${name}`);
         return {
           async addAll(reqs) {
-            addedRequests = reqs;
+            addedByCache.set(name, reqs);
           },
         };
       },
@@ -176,7 +184,7 @@ test('Brief 10 (B-1): sw.js install precaches with cache:reload and message hand
 
   vm.runInNewContext(swSource, sandbox);
 
-  // Verify install passes Request(u, { cache: 'reload' }) for every shell asset
+  // Verify install passes Request(u, { cache: 'reload' }) for every shell & content pack asset (P1-10)
   const onInstall = listeners.get('install');
   assert.equal(typeof onInstall, 'function');
   let installPromise = null;
@@ -186,12 +194,19 @@ test('Brief 10 (B-1): sw.js install precaches with cache:reload and message hand
     },
   });
   await installPromise;
+  const addedRequests = addedByCache.get(parsed.cacheName);
   assert.ok(Array.isArray(addedRequests));
   assert.equal(addedRequests.length, parsed.assets.length);
   for (let i = 0; i < parsed.assets.length; i += 1) {
     assert.equal(addedRequests[i].url, parsed.assets[i]);
     assert.equal(addedRequests[i].cache, 'reload');
   }
+  const addedContent = addedByCache.get('content-v1');
+  assert.ok(addedContent && typeof addedContent.length === 'number');
+  assert.deepEqual(
+    Array.from(addedContent, (r) => [r.url, r.cache]),
+    parsed.contentAssets.map((u) => [u, 'reload'])
+  );
 
   // Verify message handler responds to GET_VERSION via port and source, and SKIP_WAITING works
   const onMessage = listeners.get('message');
@@ -258,4 +273,74 @@ test('Brief 10 (B-2/B-4): isSafeToReload returns true only when not in /session,
     }),
     false
   );
+});
+
+test('P1-10 (Audit): sw.js serves precached fe-sample.json when offline immediately after install', async () => {
+  const swSource = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+  const listeners = new Map();
+  const contentCache = new Map();
+
+  const sandbox = {
+    URL,
+    Request: class MockRequest {
+      constructor(url, init = {}) {
+        this.url = url;
+        this.cache = init.cache;
+      }
+    },
+    self: {
+      location: { origin: 'https://example.test' },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      skipWaiting() {},
+      clients: { claim: async () => {} },
+    },
+    caches: {
+      async open(name) {
+        return {
+          async addAll(reqs) {
+            if (name === 'content-v1') {
+              for (const r of reqs) {
+                const fullUrl = new URL(r.url, 'https://example.test/').href;
+                contentCache.set(fullUrl, { body: 'precached-pack', ok: true });
+              }
+            }
+          },
+          async match(req) {
+            return contentCache.get(req.url) || null;
+          },
+          async put(req, res) {
+            contentCache.set(req.url, res);
+          },
+        };
+      },
+      async match() {
+        return null;
+      },
+    },
+    fetch: async () => {
+      throw new Error('airplane-mode-offline');
+    },
+  };
+
+  vm.runInNewContext(swSource, sandbox);
+
+  // Install precaches pack
+  let installP = null;
+  listeners.get('install')({ waitUntil: (p) => { installP = p; } });
+  await installP;
+
+  // Immediately go offline and fetch fe-sample.json -> served from content-v1 precache
+  let fetchP = null;
+  listeners.get('fetch')({
+    request: {
+      method: 'GET',
+      mode: 'cors',
+      url: 'https://example.test/content/packs/fe-sample.json',
+    },
+    respondWith: (p) => { fetchP = p; },
+  });
+  const res = await fetchP;
+  assert.equal(res?.body, 'precached-pack');
 });

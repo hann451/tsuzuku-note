@@ -1,5 +1,6 @@
 import { createIcon } from '../icon.js';
 import { t } from '../../i18n/ja.js';
+import { showToast } from './toast.js';
 
 const REDUCED_MOTION = () =>
   globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
@@ -37,6 +38,17 @@ export function computeKeyboardLift({ innerHeight, vv, activeElement, panel }) {
 }
 
 /**
+ * Compute visible max-height (px) for the sheet when lifted above the software keyboard (P1-7).
+ * Returns null when no keyboard lift is active.
+ */
+export function computeSheetMaxHeight({ vv, keyboardHeight }) {
+  if (!vv || !keyboardHeight || keyboardHeight <= 0) return null;
+  const visible = Number(vv.height) || 0;
+  if (visible <= 0) return null;
+  return Math.max(200, Math.floor(visible - 16));
+}
+
+/**
  * Determine whether a click event targeted the dialog backdrop (outside dialog's bounding box).
  */
 export function isBackdropClick(event, dialog) {
@@ -66,6 +78,7 @@ function isSheetDebugEnabled() {
 export function openSheet({
   title = '',
   content,
+  footer = null,
   dismissible = true,
   onClose = null,
 }) {
@@ -83,8 +96,9 @@ export function openSheet({
   handle.setAttribute('aria-hidden', 'true');
   panel.appendChild(handle);
 
+  let header = null;
   if (title || dismissible) {
-    const header = document.createElement('div');
+    header = document.createElement('div');
     header.className = 'sheet-header';
 
     const titleEl = document.createElement('h2');
@@ -121,6 +135,17 @@ export function openSheet({
     body.appendChild(content);
   }
   panel.appendChild(body);
+
+  let footerEl = null;
+  if (footer) {
+    footerEl = document.createElement('div');
+    footerEl.className = 'sheet-footer';
+    const fNode = typeof footer === 'function' ? footer({ close }) : footer;
+    if (fNode) footerEl.appendChild(fNode);
+    if (footerEl.childElementCount > 0) {
+      panel.appendChild(footerEl);
+    }
+  }
   dialog.appendChild(panel);
   document.body.appendChild(dialog);
 
@@ -141,7 +166,7 @@ export function openSheet({
     ].join('\n');
   }
 
-  // Lift sheet above software keyboard using visualViewport (Design 1-2a, 4-3)
+  // Lift sheet above software keyboard using visualViewport and shrink max-height to visible area (P1-7)
   let rafId = 0;
   function syncViewport() {
     rafId = 0;
@@ -151,7 +176,12 @@ export function openSheet({
       activeElement: document.activeElement,
       panel,
     });
+    const maxHeight = computeSheetMaxHeight({
+      vv: window.visualViewport,
+      keyboardHeight,
+    });
     dialog.style.bottom = keyboardHeight > 0 ? `${keyboardHeight}px` : '';
+    dialog.style.maxHeight = maxHeight != null ? `${maxHeight}px` : '';
     updateDebug();
   }
 
@@ -167,6 +197,74 @@ export function openSheet({
   panel.addEventListener('focusin', scheduleSyncViewport);
   panel.addEventListener('focusout', scheduleSyncViewport);
 
+  // Swipe-down gesture to dismiss bottom sheet (P2-6)
+  let swipeStartY = null;
+  let swipeStartTime = 0;
+  let swipeDeltaY = 0;
+  let swipeActive = false;
+
+  function canStartSwipe(target) {
+    if (!dismissible) return false;
+    if (target === handle || (header && header.contains(target) && !target.closest('button'))) {
+      return true;
+    }
+    if (body.scrollTop <= 0 && !isEditableInPanel(target, panel)) {
+      return true;
+    }
+    return false;
+  }
+
+  function onTouchStart(e) {
+    if (!dismissible || e.touches.length !== 1) return;
+    if (!canStartSwipe(e.target)) return;
+    swipeStartY = e.touches[0].clientY;
+    swipeStartTime = Date.now();
+    swipeDeltaY = 0;
+    swipeActive = false;
+  }
+
+  function onTouchMove(e) {
+    if (swipeStartY == null || e.touches.length !== 1) return;
+    const dy = e.touches[0].clientY - swipeStartY;
+    if (dy <= 0) {
+      if (swipeActive) {
+        swipeDeltaY = 0;
+        panel.style.transform = '';
+      }
+      return;
+    }
+    if (!swipeActive && dy > 10 && body.scrollTop <= 0) {
+      swipeActive = true;
+      panel.style.transition = 'none';
+    }
+    if (swipeActive) {
+      swipeDeltaY = dy;
+      panel.style.transform = `translateY(${Math.round(dy)}px)`;
+    }
+  }
+
+  function onTouchEnd() {
+    if (swipeStartY == null) return;
+    const dy = swipeDeltaY;
+    const dt = Math.max(1, Date.now() - swipeStartTime);
+    const velocity = dy / dt;
+    swipeStartY = null;
+    swipeDeltaY = 0;
+    if (!swipeActive) return;
+    swipeActive = false;
+    panel.style.transition = '';
+    if (dy > 90 || (dy > 40 && velocity > 0.5)) {
+      close('swipe');
+    } else {
+      panel.style.transform = '';
+    }
+  }
+
+  panel.addEventListener('touchstart', onTouchStart, { passive: true });
+  panel.addEventListener('touchmove', onTouchMove, { passive: true });
+  panel.addEventListener('touchend', onTouchEnd, { passive: true });
+  panel.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
   let closed = false;
   function cleanup(reason) {
     if (rafId) {
@@ -179,6 +277,10 @@ export function openSheet({
     }
     panel.removeEventListener('focusin', scheduleSyncViewport);
     panel.removeEventListener('focusout', scheduleSyncViewport);
+    panel.removeEventListener('touchstart', onTouchStart);
+    panel.removeEventListener('touchmove', onTouchMove);
+    panel.removeEventListener('touchend', onTouchEnd);
+    panel.removeEventListener('touchcancel', onTouchEnd);
     if (dialog.open) dialog.close();
     dialog.remove();
     if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
@@ -230,6 +332,7 @@ export function openAlertDialog({
   cancelLabel = t('plan.deleteConfirmCancel'),
   requirePhrase = null,
   inputLabel = null,
+  extraAction = null,
   onConfirm,
 }) {
   const prevFocus = document.activeElement;
@@ -251,6 +354,17 @@ export function openAlertDialog({
     bodyEl.className = 't-subhead';
     bodyEl.textContent = body;
     panel.appendChild(bodyEl);
+  }
+
+  if (extraAction && extraAction.label && typeof extraAction.onClick === 'function') {
+    const extraBtn = document.createElement('button');
+    extraBtn.type = 'button';
+    extraBtn.className = 'btn btn-secondary pressable';
+    extraBtn.textContent = extraAction.label;
+    extraBtn.addEventListener('click', () => {
+      extraAction.onClick();
+    });
+    panel.appendChild(extraBtn);
   }
 
   let phraseInput = null;
@@ -316,8 +430,17 @@ export function openAlertDialog({
     confirmBtn.disabled = true;
     try {
       if (onConfirm) await onConfirm();
-    } finally {
       close();
+    } catch (err) {
+      console.error('Alert dialog action failed:', err);
+      submitting = false;
+      confirmBtn.disabled = false;
+      close();
+      showToast(
+        t('common.actionFailed', {
+          message: err?.message || t('common.unknownError'),
+        })
+      );
     }
   });
 

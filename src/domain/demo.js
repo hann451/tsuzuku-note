@@ -211,13 +211,14 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
 }
 
 /**
- * Summarize active demo records (to be cleared) and user records (to be kept)
- * for the clear-demo confirmation sheet.
+ * Summarize active demo records (to be cleared), trial sessions made during demoMode,
+ * and user records (to be kept) for the clear-demo confirmation sheet.
  */
 export function summarizeDemoData(store) {
   const snap = store.snapshot();
   const demo = { tasks: 0, todos: 0, sessions: 0, unitProgress: 0, total: 0 };
   const user = { tasks: 0, todos: 0, sessions: 0, unitProgress: 0, total: 0 };
+  let trialSessions = 0;
 
   for (const col of ['tasks', 'todos', 'sessions', 'unitProgress']) {
     for (const rec of snap[col] || []) {
@@ -225,6 +226,8 @@ export function summarizeDemoData(store) {
       if (rec.demo === true) {
         demo[col] += 1;
         demo.total += 1;
+      } else if (col === 'sessions' && rec.demoTrial === true) {
+        trialSessions += 1;
       } else {
         user[col] += 1;
         user.total += 1;
@@ -232,16 +235,15 @@ export function summarizeDemoData(store) {
     }
   }
 
-  return { demo, user };
+  return { demo, user, trialSessions };
 }
 
 /**
- * Soft-delete ONLY demo-seeded records (demo: true) via deletedAt tombstones,
- * preserving all user-created and imported records intact.
- * Returns a targeted diff receipt so Undo restores ONLY the records deleted by this call
- * without rolling back any user operations performed afterwards.
+ * Soft-delete ONLY demo-seeded records (demo: true) and optionally trial sessions
+ * created while demoMode was active (demoTrial: true) via deletedAt tombstones,
+ * preserving all user-created, user-edited, and imported records intact.
  */
-export async function clearDemoData(store) {
+export async function clearDemoData(store, { includeTrialSessions = true } = {}) {
   const prevMeta = (await store.getMeta()) || {};
   const deletedRecords = [];
   const deletedTaskIds = new Set();
@@ -250,7 +252,10 @@ export async function clearDemoData(store) {
   for (const col of COLLECTIONS) {
     const records = await store.list(col);
     for (const rec of records) {
-      if (rec && rec.demo === true) {
+      if (!rec) continue;
+      const isDemo = rec.demo === true;
+      const isTrial = includeTrialSessions && col === 'sessions' && rec.demoTrial === true;
+      if (isDemo || isTrial) {
         const ok = await store.remove(col, rec.id);
         if (ok) {
           const removed = await store.get(col, rec.id, { includeDeleted: true });
@@ -258,6 +263,7 @@ export async function clearDemoData(store) {
             col,
             id: rec.id,
             clearedAt: removed?.deletedAt || null,
+            isDemoTrial: Boolean(!isDemo && isTrial),
           });
           if (col === 'tasks') deletedTaskIds.add(rec.id);
           if (col === 'unitProgress') deletedUnitProgressIds.add(rec.id);
@@ -356,9 +362,10 @@ export async function restoreDemoData(store, receipt) {
   for (const entry of receipt.deletedRecords) {
     if (!entry || !entry.col || !entry.id) continue;
     const current = await store.get(entry.col, entry.id, { includeDeleted: true });
+    const matchesTag = entry.isDemoTrial ? current?.demoTrial === true : current?.demo === true;
     if (
       !current ||
-      current.demo !== true ||
+      !matchesTag ||
       !current.deletedAt ||
       (entry.clearedAt && current.deletedAt !== entry.clearedAt)
     ) {
@@ -368,7 +375,7 @@ export async function restoreDemoData(store, receipt) {
 
     await store.put(entry.col, {
       ...current,
-      demo: true,
+      ...(entry.isDemoTrial ? { demoTrial: true } : { demo: true }),
       deletedAt: null,
       updatedAt: formatLocalISO(new Date()),
     });

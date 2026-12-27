@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeKeyboardLift,
+  computeSheetMaxHeight,
   isBackdropClick,
   isEditableInPanel,
 } from '../src/ui/components/sheet.js';
@@ -139,4 +140,10 @@ test('Brief 10 (C): isBackdropClick detects clicks outside dialog rect and ignor
   // Click on child button (including keyboard Enter synthetic 0,0) -> false
   assert.equal(isBackdropClick({ target: button, clientX: 0, clientY: 0 }, dialog), false);
   assert.equal(isBackdropClick({ target: button, clientX: 100, clientY: 500 }, dialog), false);
+});
+
+test('P1-7 (Audit): computeSheetMaxHeight shrinks sheet to visible visualViewport height when keyboard is open', () => {
+  assert.equal(computeSheetMaxHeight({ vv: { height: 500 }, keyboardHeight: 0 }), null);
+  assert.equal(computeSheetMaxHeight({ vv: { height: 500 }, keyboardHeight: 344 }), 484);
+  assert.equal(computeSheetMaxHeight({ vv: { height: 180 }, keyboardHeight: 600 }), 200);
 });

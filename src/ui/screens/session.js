@@ -21,6 +21,11 @@ import {
   isCompactLandscape,
   resolveSessionContext,
 } from '../../domain/session.js';
+import {
+  addCompletedTodayEntry,
+  removeCompletedTodayEntry,
+  setDayLogMinLineDone,
+} from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
@@ -29,6 +34,13 @@ import { showToast } from '../components/toast.js';
 import { renderClockMode } from './clock.js';
 
 let staleSheetOpen = false;
+
+function isTouchDevice() {
+  return Boolean(
+    globalThis.matchMedia?.('(pointer: coarse)')?.matches ||
+      (globalThis.navigator?.maxTouchPoints || 0) > 0
+  );
+}
 
 function confirmDiscardActiveSession({ store, onDiscarded, closeParentSheet = null }) {
   openAlertDialog({
@@ -57,10 +69,12 @@ export function openStaleSessionSheet({
   pack,
   onContinue,
   onSessionFinished,
+  onSessionDiscarded = null,
   onSessionUndone = null,
 }) {
   if (staleSheetOpen || !activeSession) return false;
   staleSheetOpen = true;
+  const handleDiscarded = onSessionDiscarded || onSessionFinished;
   openSheet({
     title: t('session.staleTitle'),
     dismissible: false,
@@ -100,10 +114,23 @@ export function openStaleSessionSheet({
           pack,
           onSaved: onSessionFinished,
           onUndo: onSessionUndone,
+          onDiscard: handleDiscarded,
         });
       });
 
-      col.append(desc, contBtn, endAtBtn);
+      const discardBtn = document.createElement('button');
+      discardBtn.type = 'button';
+      discardBtn.className = 'btn btn-danger btn-lg pressable';
+      discardBtn.textContent = t('session.discard');
+      discardBtn.addEventListener('click', () => {
+        confirmDiscardActiveSession({
+          store,
+          onDiscarded: handleDiscarded,
+          closeParentSheet: close,
+        });
+      });
+
+      col.append(desc, contBtn, endAtBtn, discardBtn);
       return col;
     },
   });
@@ -139,6 +166,212 @@ export function openReflectionSheet({
   const isMinLine = activeSession.ref?.type === 'minline';
 
   const ratingLabels = isExam ? t('session.ratingExam') : t('session.ratingFocus');
+  const isUnderOneMin = durationMin < 1;
+
+  // Shared refs between scrollable body and pinned footer (P1-8, P2-3)
+  let nextInput = null;
+  let posInput = null;
+  let doneCheckbox = null;
+  const saveButtons = [];
+  let saving = false;
+
+  async function saveWithRating(rating, close) {
+    if (saving) return;
+    saving = true;
+    for (const b of saveButtons) b.disabled = true;
+
+    const endDate = new Date(endedAtMs);
+    const endIso = formatLocalISO(endDate);
+    const startDate = new Date(activeSession.startedAtMs);
+    const startIso = activeSession.startedAt || formatLocalISO(startDate);
+    const dayKey = getDayKey(endDate, dayStartHour);
+
+    const nextStepVal = nextInput?.value.trim() || null;
+    const posVal = posInput?.value.trim() || null;
+    const markDone = Boolean(doneCheckbox?.checked);
+
+    // Finalize pauses array if ended while paused
+    let totalPausedMs = Number(activeSession.pausedMs) || 0;
+    const pauses = Array.isArray(activeSession.pauses) ? activeSession.pauses.slice() : [];
+    if (activeSession.pausedAtMs != null) {
+      const extraPause = Math.max(0, endedAtMs - Number(activeSession.pausedAtMs));
+      totalPausedMs += extraPause;
+      pauses.push({
+        at: formatLocalISO(new Date(activeSession.pausedAtMs)),
+        resumedAt: endIso,
+      });
+    }
+
+    const refClean = activeSession.ref
+      ? {
+          type: activeSession.ref.type,
+          id: activeSession.ref.id || null,
+          packId: activeSession.ref.packId || null,
+        }
+      : null;
+
+    const progressId =
+      isExam && activeSession.ref?.id && activeSession.ref?.packId
+        ? `${activeSession.ref.packId}:${activeSession.ref.id}`
+        : null;
+    const isDemoMode = Boolean(store.snapshot().meta?.demoMode);
+
+    let prevUnitProgress = null;
+    let prevTask = null;
+    let addedCompletedItemId = null;
+    let prevMinLineDone = null;
+
+    try {
+      prevUnitProgress = progressId
+        ? await store.get('unitProgress', progressId)
+        : null;
+      prevTask =
+        isTask && activeSession.ref?.id
+          ? await store.get('tasks', activeSession.ref.id)
+          : null;
+      const existingDayLog = await store.get('dayLogs', dayKey);
+      prevMinLineDone = Boolean(existingDayLog?.minLineDone);
+
+      // P1-1: Write related entities FIRST, then write session body LAST
+      if (isExam && progressId) {
+        const reviewed = applyReviewRating(prevUnitProgress, rating, dayKey, {
+          markCompleted: markDone,
+        });
+        await store.put('unitProgress', {
+          id: progressId,
+          packId: activeSession.ref.packId,
+          unitId: activeSession.ref.id,
+          status: reviewed.status,
+          review: reviewed.review,
+          lastStudiedAt: endIso,
+          totalMin: (prevUnitProgress?.totalMin || 0) + durationMin,
+          updatedAt: endIso,
+        });
+        if (markDone) {
+          const itemId = `unit:${activeSession.ref.packId}:${activeSession.ref.id}`;
+          await addCompletedTodayEntry(store, dayKey, {
+            itemId,
+            excludeId: progressId,
+            slot: 'exam',
+            trackId: 'exam',
+            ref: { type: 'unit', id: activeSession.ref.id, packId: activeSession.ref.packId },
+            title,
+            isReview: false,
+            prevProgress: prevUnitProgress ? { ...prevUnitProgress } : null,
+          });
+          addedCompletedItemId = itemId;
+        }
+      } else if (isTask && prevTask) {
+        await store.put('tasks', {
+          ...prevTask,
+          demo: false,
+          nextStep: nextStepVal ?? prevTask.nextStep,
+          position: posVal ?? prevTask.position,
+          status: markDone ? 'done' : prevTask.status,
+          doneAt: markDone ? endIso : prevTask.doneAt,
+          updatedAt: endIso,
+        });
+        if (markDone) {
+          const itemId = `task:${prevTask.id}`;
+          const slot = prevTask.trackId === 'research' ? 'research' : 'assignment';
+          await addCompletedTodayEntry(store, dayKey, {
+            itemId,
+            excludeId: prevTask.id,
+            slot,
+            trackId: prevTask.trackId,
+            ref: { type: 'task', id: prevTask.id },
+            title:
+              prevTask.trackId === 'research' && (nextStepVal || prevTask.nextStep)
+                ? nextStepVal || prevTask.nextStep
+                : prevTask.title,
+            subtitle:
+              prevTask.trackId === 'research' && (nextStepVal || prevTask.nextStep)
+                ? prevTask.title
+                : null,
+          });
+          addedCompletedItemId = itemId;
+        }
+      } else if (isMinLine) {
+        await setDayLogMinLineDone(store, dayKey, true);
+      }
+
+      // Write session record LAST (idempotent via pre-generated session ID, P0-2 demoTrial tag)
+      await store.put('sessions', {
+        id: activeSession.id,
+        trackId: activeSession.trackId,
+        ref: refClean,
+        startedAt: startIso,
+        endedAt: endIso,
+        pausedMs: totalPausedMs,
+        pauses,
+        rating,
+        nextStep: nextStepVal,
+        position: posVal,
+        source: 'timer',
+        dayKey,
+        ...(isDemoMode ? { demoTrial: true } : {}),
+        createdAt: endIso,
+        updatedAt: endIso,
+        deletedAt: null,
+      });
+
+      await store.clearActiveSession();
+    } catch (err) {
+      console.error('Session save failed:', err);
+      saving = false;
+      for (const b of saveButtons) b.disabled = false;
+      showToast(t('common.storageFullError'));
+      return;
+    }
+
+    close('saved');
+    if (onSaved) onSaved();
+
+    // Targeted Undo toast (P1-4: never overwrites unrelated dayLog mutations)
+    showToast(t('session.toastSaved', { duration: durationLabel }), {
+      actionLabel: t('today.toastUndo'),
+      durationMs: 5000,
+      onAction: async () => {
+        await store.remove('sessions', activeSession.id);
+        if (isExam && progressId) {
+          if (prevUnitProgress) {
+            await store.put('unitProgress', {
+              ...prevUnitProgress,
+              updatedAt: formatLocalISO(new Date()),
+            });
+          } else {
+            await store.remove('unitProgress', progressId);
+          }
+        } else if (isTask && prevTask) {
+          await store.put('tasks', {
+            ...prevTask,
+            updatedAt: formatLocalISO(new Date()),
+          });
+        }
+        if (addedCompletedItemId) {
+          await removeCompletedTodayEntry(store, dayKey, addedCompletedItemId);
+        } else if (isMinLine) {
+          await setDayLogMinLineDone(store, dayKey, prevMinLineDone);
+        }
+        if (onUndo) onUndo();
+        showToast(t('session.toastSaveUndone'));
+        openReflectionSheet({
+          activeSession: {
+            ...activeSession,
+            prevPosition: posVal || activeSession.prevPosition || null,
+          },
+          endedAtMs,
+          store,
+          pack,
+          initialNextStep: nextStepVal || '',
+          initialMarkDone: markDone,
+          onSaved,
+          onUndo,
+          onDiscard,
+        });
+      },
+    });
+  }
 
   openSheet({
     title: t('session.reflectTitle', {
@@ -149,19 +382,19 @@ export function openReflectionSheet({
     onClose: (reason) => {
       if (reason !== 'saved' && reason !== 'discarded' && onCancel) onCancel();
     },
-    content: ({ close }) => {
+    content: () => {
       const wrap = document.createElement('div');
       wrap.className = 'sheet-actions-col';
       wrap.style.gap = '16px';
 
-      // Next step input (auto-focus, 17px)
+      // Next step input (17px; no auto-focus on touch devices, P1-8)
       const nextField = document.createElement('div');
       nextField.className = 'field';
       const nextLabel = document.createElement('label');
       nextLabel.className = 'field-label';
       nextLabel.htmlFor = 'reflect-next-step';
       nextLabel.textContent = t('session.reflectNextStep');
-      const nextInput = document.createElement('input');
+      nextInput = document.createElement('input');
       nextInput.id = 'reflect-next-step';
       nextInput.type = 'text';
       nextInput.className = 'text-input';
@@ -186,7 +419,7 @@ export function openReflectionSheet({
       posLabel.className = 'field-label';
       posLabel.htmlFor = 'reflect-position';
       posLabel.textContent = t('session.reflectPosition');
-      const posInput = document.createElement('input');
+      posInput = document.createElement('input');
       posInput.id = 'reflect-position';
       posInput.type = 'text';
       posInput.className = 'text-input';
@@ -196,7 +429,6 @@ export function openReflectionSheet({
       wrap.appendChild(posField);
 
       // Optional completion checkbox
-      let doneCheckbox = null;
       if (isExam || isTask) {
         const chkRow = document.createElement('label');
         chkRow.className = 'checkbox-row';
@@ -213,230 +445,31 @@ export function openReflectionSheet({
         wrap.appendChild(chkRow);
       }
 
-      // 3 Rating buttons (= immediate Save) + Skip rating button
-      const saveButtons = [];
-      let saving = false;
+      if (!isTouchDevice()) {
+        setTimeout(() => nextInput?.focus(), 60);
+      }
+      return wrap;
+    },
+    footer: ({ close }) => {
+      const foot = document.createElement('div');
+      foot.className = 'sheet-actions-col';
+      foot.style.gap = '10px';
 
-      async function saveWithRating(rating) {
-        if (saving) return;
-        saving = true;
-        for (const b of saveButtons) b.disabled = true;
-
-        const endDate = new Date(endedAtMs);
-        const endIso = formatLocalISO(endDate);
-        const startDate = new Date(activeSession.startedAtMs);
-        const startIso = activeSession.startedAt || formatLocalISO(startDate);
-        const dayKey = getDayKey(endDate, dayStartHour);
-
-        const nextStepVal = nextInput.value.trim() || null;
-        const posVal = posInput.value.trim() || null;
-        const markDone = Boolean(doneCheckbox?.checked);
-
-        // Finalize pauses array if ended while paused
-        let totalPausedMs = Number(activeSession.pausedMs) || 0;
-        const pauses = Array.isArray(activeSession.pauses) ? activeSession.pauses.slice() : [];
-        if (activeSession.pausedAtMs != null) {
-          const extraPause = Math.max(0, endedAtMs - Number(activeSession.pausedAtMs));
-          totalPausedMs += extraPause;
-          pauses.push({
-            at: formatLocalISO(new Date(activeSession.pausedAtMs)),
-            resumedAt: endIso,
+      // P2-3: When < 1 minute, make "記録せず破棄" the primary button
+      if (isUnderOneMin && onDiscard) {
+        const primaryDiscardBtn = document.createElement('button');
+        primaryDiscardBtn.type = 'button';
+        primaryDiscardBtn.className = 'btn btn-primary btn-lg pressable';
+        primaryDiscardBtn.textContent = t('session.discard');
+        primaryDiscardBtn.addEventListener('click', () => {
+          confirmDiscardActiveSession({
+            store,
+            onDiscarded: onDiscard,
+            closeParentSheet: close,
           });
-        }
-
-        const refClean = activeSession.ref
-          ? {
-              type: activeSession.ref.type,
-              id: activeSession.ref.id || null,
-              packId: activeSession.ref.packId || null,
-            }
-          : null;
-
-        // Capture pre-save state for Undo (Item 10)
-        const progressId =
-          isExam && activeSession.ref?.id && activeSession.ref?.packId
-            ? `${activeSession.ref.packId}:${activeSession.ref.id}`
-            : null;
-        const prevUnitProgress = progressId
-          ? await store.get('unitProgress', progressId)
-          : null;
-        const prevTask =
-          isTask && activeSession.ref?.id
-            ? await store.get('tasks', activeSession.ref.id)
-            : null;
-        const existingDayLog = await store.get('dayLogs', dayKey);
-        const prevDayLogSnapshot = existingDayLog
-          ? {
-              ...existingDayLog,
-              hidden: [...(existingDayLog.hidden || [])],
-              deferred: [...(existingDayLog.deferred || [])],
-              completedToday: [...(existingDayLog.completedToday || [])],
-            }
-          : null;
-        let touchedDayLog = false;
-
-        // Idempotent save using pre-generated session ID
-        await store.put('sessions', {
-          id: activeSession.id,
-          trackId: activeSession.trackId,
-          ref: refClean,
-          startedAt: startIso,
-          endedAt: endIso,
-          pausedMs: totalPausedMs,
-          pauses,
-          rating,
-          nextStep: nextStepVal,
-          position: posVal,
-          source: 'timer',
-          dayKey,
-          createdAt: endIso,
-          updatedAt: endIso,
-          deletedAt: null,
         });
-
-        // Update related entity
-        if (isExam && progressId) {
-          const reviewed = applyReviewRating(prevUnitProgress, rating, dayKey, {
-            markCompleted: markDone,
-          });
-          await store.put('unitProgress', {
-            id: progressId,
-            packId: activeSession.ref.packId,
-            unitId: activeSession.ref.id,
-            status: reviewed.status,
-            review: reviewed.review,
-            lastStudiedAt: endIso,
-            totalMin: (prevUnitProgress?.totalMin || 0) + durationMin,
-            updatedAt: endIso,
-          });
-          if (markDone) {
-            const baseLog = prevDayLogSnapshot || {
-              id: dayKey,
-              lightMode: false,
-              minLineDone: false,
-              hidden: [],
-              deferred: [],
-              completedToday: [],
-            };
-            const itemId = `unit:${activeSession.ref.packId}:${activeSession.ref.id}`;
-            const filtered = (baseLog.completedToday || []).filter((e) => e && e.itemId !== itemId);
-            filtered.push({
-              itemId,
-              excludeId: progressId,
-              slot: 'exam',
-              trackId: 'exam',
-              ref: { type: 'unit', id: activeSession.ref.id, packId: activeSession.ref.packId },
-              title,
-              isReview: false,
-              prevProgress: prevUnitProgress ? { ...prevUnitProgress } : null,
-            });
-            await store.put('dayLogs', { ...baseLog, completedToday: filtered, updatedAt: endIso });
-            touchedDayLog = true;
-          }
-        } else if (isTask && prevTask) {
-          await store.put('tasks', {
-            ...prevTask,
-            nextStep: nextStepVal ?? prevTask.nextStep,
-            position: posVal ?? prevTask.position,
-            status: markDone ? 'done' : prevTask.status,
-            doneAt: markDone ? endIso : prevTask.doneAt,
-            updatedAt: endIso,
-          });
-          if (markDone) {
-            const baseLog = prevDayLogSnapshot || {
-              id: dayKey,
-              lightMode: false,
-              minLineDone: false,
-              hidden: [],
-              deferred: [],
-              completedToday: [],
-            };
-            const itemId = `task:${prevTask.id}`;
-            const slot = prevTask.trackId === 'research' ? 'research' : 'assignment';
-            const filtered = (baseLog.completedToday || []).filter((e) => e && e.itemId !== itemId);
-            filtered.push({
-              itemId,
-              excludeId: prevTask.id,
-              slot,
-              trackId: prevTask.trackId,
-              ref: { type: 'task', id: prevTask.id },
-              title:
-                prevTask.trackId === 'research' && (nextStepVal || prevTask.nextStep)
-                  ? (nextStepVal || prevTask.nextStep)
-                  : prevTask.title,
-              subtitle:
-                prevTask.trackId === 'research' && (nextStepVal || prevTask.nextStep)
-                  ? prevTask.title
-                  : null,
-            });
-            await store.put('dayLogs', { ...baseLog, completedToday: filtered, updatedAt: endIso });
-            touchedDayLog = true;
-          }
-        } else if (isMinLine) {
-          const baseLog = prevDayLogSnapshot || {
-            id: dayKey,
-            lightMode: false,
-            minLineDone: false,
-            hidden: [],
-            deferred: [],
-            completedToday: [],
-          };
-          await store.put('dayLogs', { ...baseLog, minLineDone: true, updatedAt: endIso });
-          touchedDayLog = true;
-        }
-
-        await store.clearActiveSession();
-        close('saved');
-        if (onSaved) onSaved();
-
-        // Undo toast (Item 10): reverts session + unitProgress/task/dayLog and reopens reflection sheet
-        showToast(t('session.toastSaved', { duration: durationLabel }), {
-          actionLabel: t('today.toastUndo'),
-          durationMs: 5000,
-          onAction: async () => {
-            await store.remove('sessions', activeSession.id);
-            if (isExam && progressId) {
-              if (prevUnitProgress) {
-                await store.put('unitProgress', {
-                  ...prevUnitProgress,
-                  updatedAt: formatLocalISO(new Date()),
-                });
-              } else {
-                await store.remove('unitProgress', progressId);
-              }
-            } else if (isTask && prevTask) {
-              await store.put('tasks', {
-                ...prevTask,
-                updatedAt: formatLocalISO(new Date()),
-              });
-            }
-            if (touchedDayLog) {
-              if (prevDayLogSnapshot) {
-                await store.put('dayLogs', {
-                  ...prevDayLogSnapshot,
-                  updatedAt: formatLocalISO(new Date()),
-                });
-              } else {
-                await store.remove('dayLogs', dayKey);
-              }
-            }
-            if (onUndo) onUndo();
-            showToast(t('session.toastSaveUndone'));
-            openReflectionSheet({
-              activeSession: {
-                ...activeSession,
-                prevPosition: posVal || activeSession.prevPosition || null,
-              },
-              endedAtMs,
-              store,
-              pack,
-              initialNextStep: nextStepVal || '',
-              initialMarkDone: markDone,
-              onSaved,
-              onUndo,
-            });
-          },
-        });
+        saveButtons.push(primaryDiscardBtn);
+        foot.appendChild(primaryDiscardBtn);
       }
 
       const ratingGrid = document.createElement('div');
@@ -444,18 +477,18 @@ export function openReflectionSheet({
       ratingLabels.forEach((lbl, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'rating-btn pressable';
+        btn.className = `rating-btn pressable${isUnderOneMin && onDiscard ? ' rating-btn--secondary' : ''}`;
         btn.textContent = lbl;
-        btn.addEventListener('click', () => saveWithRating(idx + 1));
+        btn.addEventListener('click', () => saveWithRating(idx + 1, close));
         saveButtons.push(btn);
         ratingGrid.appendChild(btn);
       });
-      wrap.appendChild(ratingGrid);
+      foot.appendChild(ratingGrid);
 
       const footerWrap = document.createElement('div');
       footerWrap.className = 'reflect-footer-actions';
 
-      if (onDiscard) {
+      if (onDiscard && !isUnderOneMin) {
         const discardLink = document.createElement('button');
         discardLink.type = 'button';
         discardLink.className = 'text-link-btn text-link-btn--danger pressable';
@@ -475,13 +508,12 @@ export function openReflectionSheet({
       skipBtn.type = 'button';
       skipBtn.className = 'text-link-btn pressable';
       skipBtn.textContent = t('session.reflectSkipRating');
-      skipBtn.addEventListener('click', () => saveWithRating(null));
+      skipBtn.addEventListener('click', () => saveWithRating(null, close));
       saveButtons.push(skipBtn);
       footerWrap.appendChild(skipBtn);
-      wrap.appendChild(footerWrap);
+      foot.appendChild(footerWrap);
 
-      setTimeout(() => nextInput.focus(), 60);
-      return wrap;
+      return foot;
     },
   });
 }
@@ -688,7 +720,10 @@ export function renderSessionScreen(
         document.createTextNode(link.label),
         createIcon('arrow-up-right', { size: 16 })
       );
-      a.addEventListener('click', () => onTouchActivity());
+      a.addEventListener('click', () => {
+        onTouchActivity();
+        showToast(t('session.toastTimerRunning'));
+      });
       linksWrap.appendChild(a);
     }
     if (linksWrap.childElementCount > 0) {
@@ -802,8 +837,69 @@ export function renderSessionScreen(
     });
   });
 
+  // Optional Wake Lock toggle for normal session screen (P2-5)
+  let keepAwakeOn = Boolean(settings?.session?.keepScreenAwake);
+  let sessionWakeLock = null;
+  let sessionDestroyed = false;
+
+  const awakeBtn = document.createElement('button');
+  awakeBtn.type = 'button';
+  awakeBtn.className = `session-awake-toggle pressable${keepAwakeOn ? ' is-on' : ''}`;
+  awakeBtn.setAttribute('aria-pressed', keepAwakeOn ? 'true' : 'false');
+
+  function syncAwakeBtn() {
+    awakeBtn.classList.toggle('is-on', keepAwakeOn);
+    awakeBtn.setAttribute('aria-pressed', keepAwakeOn ? 'true' : 'false');
+    awakeBtn.textContent = keepAwakeOn ? t('session.keepAwakeOn') : t('session.keepAwakeOff');
+  }
+  syncAwakeBtn();
+
+  async function requestSessionWakeLock() {
+    if (sessionDestroyed || !keepAwakeOn || clockHandle) return;
+    if (!globalThis.navigator?.wakeLock?.request) return;
+    try {
+      if (sessionWakeLock && !sessionWakeLock.released) return;
+      const sentinel = await navigator.wakeLock.request('screen');
+      if (sessionDestroyed || !keepAwakeOn || clockHandle) {
+        await sentinel.release().catch(() => {});
+        return;
+      }
+      sessionWakeLock = sentinel;
+      sessionWakeLock.addEventListener?.('release', () => {
+        if (sessionWakeLock === sentinel) sessionWakeLock = null;
+      });
+    } catch {
+      // Ignore Wake Lock denial on unsupported browsers
+    }
+  }
+
+  async function releaseSessionWakeLock() {
+    if (sessionWakeLock) {
+      try {
+        await sessionWakeLock.release();
+      } catch {
+        // Ignore release errors
+      }
+      sessionWakeLock = null;
+    }
+  }
+
+  awakeBtn.addEventListener('click', async () => {
+    keepAwakeOn = !keepAwakeOn;
+    syncAwakeBtn();
+    const latestSess = store.snapshot().settings?.session || {};
+    await store.putSettings({
+      session: { ...latestSess, keepScreenAwake: keepAwakeOn },
+    });
+    if (keepAwakeOn) {
+      await requestSessionWakeLock();
+    } else {
+      await releaseSessionWakeLock();
+    }
+  });
+
   secondaryRow.append(endBtn, discardBtn);
-  controls.append(pauseBtn, secondaryRow);
+  controls.append(pauseBtn, secondaryRow, awakeBtn);
   sessionBody.appendChild(controls);
   screen.appendChild(sessionBody);
   container.appendChild(screen);
@@ -821,6 +917,7 @@ export function renderSessionScreen(
   function enterClockMode({ manual = false } = {}) {
     if (clockHandle) return;
     enteredManually = manual;
+    releaseSessionWakeLock();
     screen.hidden = true;
     clockHost = document.createElement('div');
     clockHost.className = 'clock-host';
@@ -866,6 +963,7 @@ export function renderSessionScreen(
     }
     screen.hidden = false;
     renderClock();
+    requestSessionWakeLock();
   }
 
   clockBtn.addEventListener('click', () => {
@@ -891,11 +989,13 @@ export function renderSessionScreen(
   function handleVisibility() {
     if (document.visibilityState === 'visible') {
       renderClock();
+      requestSessionWakeLock();
     }
   }
 
   renderClock();
   checkAutoClock();
+  requestSessionWakeLock();
 
   const tickId = setInterval(renderClock, 250);
   document.addEventListener('visibilitychange', handleVisibility);
@@ -905,11 +1005,13 @@ export function renderSessionScreen(
 
   return {
     destroy() {
+      sessionDestroyed = true;
       clearInterval(tickId);
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('focus', handleVisibility);
       window.removeEventListener('resize', checkAutoClock);
       window.removeEventListener('orientationchange', checkAutoClock);
+      releaseSessionWakeLock();
       if (clockHandle) {
         clockHandle.destroy();
         clockHandle = null;

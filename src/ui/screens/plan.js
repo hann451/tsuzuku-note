@@ -226,17 +226,24 @@ function createTaskDetailContent({
     if (toggling) return;
     toggling = true;
     toggleDoneBtn.disabled = true;
-    const nowIso = formatLocalISO(new Date());
-    const nextDone = task.status !== 'done';
-    await store.put('tasks', {
-      ...task,
-      status: nextDone ? 'done' : 'open',
-      doneAt: nextDone ? nowIso : null,
-      updatedAt: nowIso,
-    });
-    if (closeSheet) closeSheet('status');
-    showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'));
-    onRefresh();
+    try {
+      const nowIso = formatLocalISO(new Date());
+      const nextDone = task.status !== 'done';
+      await store.put('tasks', {
+        ...task,
+        demo: false,
+        status: nextDone ? 'done' : 'open',
+        doneAt: nextDone ? nowIso : null,
+        updatedAt: nowIso,
+      });
+      if (closeSheet) closeSheet('status');
+      showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'));
+      onRefresh();
+    } catch (err) {
+      toggling = false;
+      toggleDoneBtn.disabled = false;
+      showToast(t('common.storageFullError'));
+    }
   });
 
   saveRow.append(saveBtn, toggleDoneBtn);
@@ -282,22 +289,29 @@ function createTaskDetailContent({
     const obsUri = normalizeObsidianInput(obsInput.value, settings?.links?.obsidianVault);
     const nowIso = formatLocalISO(new Date());
 
-    await store.put('tasks', {
-      ...task,
-      title: nextTitle,
-      dueOn: dueInput.value || null,
-      estimateMin: Number.isFinite(estVal) && estVal > 0 ? estVal : null,
-      nextStep: nextInput.value.trim() || null,
-      links: {
-        ...(task.links || {}),
-        obsidian: obsUri,
-      },
-      updatedAt: nowIso,
-    });
+    try {
+      await store.put('tasks', {
+        ...task,
+        demo: false,
+        title: nextTitle,
+        dueOn: dueInput.value || null,
+        estimateMin: Number.isFinite(estVal) && estVal > 0 ? estVal : null,
+        nextStep: nextInput.value.trim() || null,
+        links: {
+          ...(task.links || {}),
+          obsidian: obsUri,
+        },
+        updatedAt: nowIso,
+      });
 
-    if (closeSheet) closeSheet('saved');
-    showToast(t('plan.toastSaved'));
-    onRefresh();
+      if (closeSheet) closeSheet('saved');
+      showToast(t('plan.toastSaved'));
+      onRefresh();
+    } catch (err) {
+      saving = false;
+      saveBtn.disabled = false;
+      showToast(t('common.storageFullError'));
+    }
   });
 
   return form;
@@ -448,21 +462,26 @@ export function renderPlanScreen(
         const prev = { ...task };
         const nowIso = formatLocalISO(new Date());
         const nextDone = task.status !== 'done';
-        await store.put('tasks', {
-          ...prev,
-          status: nextDone ? 'done' : 'open',
-          doneAt: nextDone ? nowIso : null,
-          updatedAt: nowIso,
-        });
-        onRefresh();
-        showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'), {
-          actionLabel: t('today.toastUndo'),
-          durationMs: 4000,
-          onAction: async () => {
-            await store.put('tasks', { ...prev, updatedAt: formatLocalISO(new Date()) });
-            onRefresh();
-          },
-        });
+        try {
+          await store.put('tasks', {
+            ...prev,
+            demo: false,
+            status: nextDone ? 'done' : 'open',
+            doneAt: nextDone ? nowIso : null,
+            updatedAt: nowIso,
+          });
+          onRefresh();
+          showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'), {
+            actionLabel: t('today.toastUndo'),
+            durationMs: 4000,
+            onAction: async () => {
+              await store.put('tasks', { ...prev, updatedAt: formatLocalISO(new Date()) });
+              onRefresh();
+            },
+          });
+        } catch {
+          showToast(t('common.storageFullError'));
+        }
       },
     });
 
@@ -582,21 +601,26 @@ export function renderPlanScreen(
               const prev = { ...td };
               const nowIso = formatLocalISO(new Date());
               const nextDone = !td.done;
-              await store.put('todos', {
-                ...prev,
-                done: nextDone,
-                doneAt: nextDone ? nowIso : null,
-                updatedAt: nowIso,
-              });
-              onRefresh();
-              showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
-                actionLabel: t('today.toastUndo'),
-                durationMs: 4000,
-                onAction: async () => {
-                  await store.put('todos', { ...prev, updatedAt: formatLocalISO(new Date()) });
-                  onRefresh();
-                },
-              });
+              try {
+                await store.put('todos', {
+                  ...prev,
+                  demo: false,
+                  done: nextDone,
+                  doneAt: nextDone ? nowIso : null,
+                  updatedAt: nowIso,
+                });
+                onRefresh();
+                showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
+                  actionLabel: t('today.toastUndo'),
+                  durationMs: 4000,
+                  onAction: async () => {
+                    await store.put('todos', { ...prev, updatedAt: formatLocalISO(new Date()) });
+                    onRefresh();
+                  },
+                });
+              } catch {
+                showToast(t('common.storageFullError'));
+              }
             },
           })
         );

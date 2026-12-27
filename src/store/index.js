@@ -60,6 +60,7 @@ export function createStore(adapter = createLocalAdapter()) {
         settings: adapter.readSettingsSync(),
         meta: adapter.readMetaSync(),
         activeSession: adapter.readActiveSessionSync(),
+        customPack: adapter.readCustomPackSync ? adapter.readCustomPackSync() : null,
       };
     },
 
@@ -89,16 +90,14 @@ export function createStore(adapter = createLocalAdapter()) {
       const idx = records.findIndex((r) => r && r.id === record.id);
       const existing = idx >= 0 ? records[idx] : null;
       const existingActive = existing && !existing.deletedAt;
-      const inheritDemo = Boolean(
-        existingActive && existing.demo === true && record.demo !== false
-      );
       const deviceIdFallback =
         col === 'todos' ? adapter.readMetaSync()?.deviceId ?? null : undefined;
+      const { demo: incomingDemo, ...recordWithoutDemo } = record;
       const next = {
         userId: USER_ID,
         ...(col === 'todos' ? { deviceId: deviceIdFallback } : {}),
-        ...(inheritDemo ? { demo: true } : {}),
-        ...record,
+        ...recordWithoutDemo,
+        ...(incomingDemo === true ? { demo: true } : {}),
         createdAt: record.createdAt || (existingActive ? existing.createdAt : nowIso) || nowIso,
         updatedAt: record.updatedAt || nowIso,
         deletedAt: record.deletedAt ?? null,
@@ -189,6 +188,39 @@ export function createStore(adapter = createLocalAdapter()) {
       return pack;
     },
 
+    getPreImportBackup() {
+      return adapter.readPreImportBackupSync ? adapter.readPreImportBackupSync() : null;
+    },
+
+    async restorePreImportBackup() {
+      if (!adapter.readPreImportBackupSync) return null;
+      if (adapter.readActiveSessionSync()) {
+        throw new Error('計測中のセッションがあるため取り消せません');
+      }
+      const backup = adapter.readPreImportBackupSync();
+      if (!backup || typeof backup !== 'object') {
+        return null;
+      }
+      for (const col of COLLECTIONS) {
+        adapter.writeCollectionSync(col, Array.isArray(backup[col]) ? backup[col] : []);
+      }
+      if (backup.settings) {
+        adapter.writeSettingsSync(backup.settings);
+      }
+      if (backup.meta) {
+        adapter.writeMetaSync(backup.meta);
+      }
+      if (adapter.writeCustomPackSync) {
+        adapter.writeCustomPackSync(backup.customPack ?? null);
+      }
+      adapter.writeActiveSessionSync(null);
+      if (adapter.writePreImportBackupSync) {
+        adapter.writePreImportBackupSync(null);
+      }
+      emit({ type: 'restorePreImportBackup', backup });
+      return backup;
+    },
+
     async clearAllData({ keepSettings = true, keepCustomPack = true } = {}) {
       adapter.clearAllDataSync();
       if (!keepSettings) {
@@ -210,6 +242,7 @@ export function createStore(adapter = createLocalAdapter()) {
     async exportAll() {
       const meta = adapter.readMetaSync();
       const exportedAt = formatLocalISO(new Date());
+      const customPack = adapter.readCustomPackSync ? adapter.readCustomPackSync() : null;
       return {
         meta: {
           schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -227,6 +260,7 @@ export function createStore(adapter = createLocalAdapter()) {
         dayLogs: adapter.readCollectionSync('dayLogs'),
         todos: adapter.readCollectionSync('todos'),
         settings: adapter.readSettingsSync(),
+        ...(customPack ? { customPack } : {}),
       };
     },
 
@@ -234,11 +268,29 @@ export function createStore(adapter = createLocalAdapter()) {
       if (mode !== 'merge' && mode !== 'replace') {
         throw new Error(`Invalid import mode: ${mode}`);
       }
+      if (mode === 'replace' && adapter.readActiveSessionSync()) {
+        throw new Error('計測中のセッションがあるため置き換えできません');
+      }
       const migrated = migrateData(rawFile);
       const report = {
         mode,
         collections: {},
       };
+
+      // Save 1-generation pre-import backup before mutating any data (P0-1)
+      if (adapter.writePreImportBackupSync) {
+        const preBackup = {
+          savedAt: formatLocalISO(new Date()),
+          mode,
+          meta: adapter.readMetaSync(),
+          settings: adapter.readSettingsSync(),
+          customPack: adapter.readCustomPackSync ? adapter.readCustomPackSync() : null,
+        };
+        for (const col of COLLECTIONS) {
+          preBackup[col] = adapter.readCollectionSync(col);
+        }
+        adapter.writePreImportBackupSync(preBackup);
+      }
 
       // Always exit demo mode and strip demo-seeded records before importing real data
       const prevMeta = adapter.readMetaSync();
@@ -261,6 +313,9 @@ export function createStore(adapter = createLocalAdapter()) {
             userId: USER_ID,
           });
         }
+        if (adapter.writeCustomPackSync) {
+          adapter.writeCustomPackSync(migrated.customPack ?? null);
+        }
         adapter.writeActiveSessionSync(null);
       } else {
         for (const col of COLLECTIONS) {
@@ -274,6 +329,9 @@ export function createStore(adapter = createLocalAdapter()) {
         if (migrated.settings) {
           const existingSettings = adapter.readSettingsSync();
           adapter.writeSettingsSync(mergeSettings(existingSettings, migrated.settings));
+        }
+        if (migrated.customPack && adapter.writeCustomPackSync) {
+          adapter.writeCustomPackSync(migrated.customPack);
         }
       }
 

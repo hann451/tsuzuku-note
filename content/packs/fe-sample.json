@@ -16,8 +16,14 @@
     "minutes": 5
   },
   "subjects": [
-    { "id": "A", "label": "科目A" },
-    { "id": "B", "label": "科目B" }
+    {
+      "id": "A",
+      "label": "科目A"
+    },
+    {
+      "id": "B",
+      "label": "科目B"
+    }
   ],
   "units": [
     {
@@ -29,8 +35,16 @@
       "title": "基数変換と数値表現",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第1章", "href": "{guideBase}#fe-a-0101" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0101" }
+        {
+          "type": "guide",
+          "label": "解説（第1章 基礎理論）",
+          "href": "{guideBase}#fe-a-0101"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（数値表現と基数変換）",
+          "href": "{quizBase}?unit=fe-a-0101"
+        }
       ]
     },
     {
@@ -42,8 +56,16 @@
       "title": "論理演算と集合",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第1章", "href": "{guideBase}#fe-a-0102" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0102" }
+        {
+          "type": "guide",
+          "label": "解説（第1章 基礎理論）",
+          "href": "{guideBase}#fe-a-0102"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（論理演算と集合）",
+          "href": "{quizBase}?unit=fe-a-0102"
+        }
       ]
     },
     {
@@ -55,8 +77,16 @@
       "title": "確率と統計の基礎",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第1章", "href": "{guideBase}#fe-a-0103" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0103" }
+        {
+          "type": "guide",
+          "label": "解説（第1章 基礎理論）",
+          "href": "{guideBase}#fe-a-0103"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（確率と統計）",
+          "href": "{quizBase}?unit=fe-a-0103"
+        }
       ]
     },
     {
@@ -68,8 +98,16 @@
       "title": "情報理論と符号化",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第1章", "href": "{guideBase}#fe-a-0104" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0104" }
+        {
+          "type": "guide",
+          "label": "解説なし（第1章 基礎理論）",
+          "href": "{guideBase}#fe-a-0104"
+        },
+        {
+          "type": "quiz",
+          "label": "第1章から出題",
+          "href": "{quizBase}?unit=fe-a-0104"
+        }
       ]
     },
     {
@@ -81,8 +119,16 @@
       "title": "データ構造（配列・リスト・木）",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第2章", "href": "{guideBase}#fe-a-0201" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0201" }
+        {
+          "type": "guide",
+          "label": "関連解説（第1章 基礎理論）",
+          "href": "{guideBase}#fe-a-0201"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（計算量とアルゴリズム基礎）",
+          "href": "{quizBase}?unit=fe-a-0201"
+        }
       ]
     },
     {
@@ -94,8 +140,16 @@
       "title": "探索・整列アルゴリズムと計算量",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第2章", "href": "{guideBase}#fe-a-0202" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0202" }
+        {
+          "type": "guide",
+          "label": "解説（第1章 基礎理論）",
+          "href": "{guideBase}#fe-a-0202"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（計算量とアルゴリズム基礎）",
+          "href": "{quizBase}?unit=fe-a-0202"
+        }
       ]
     },
     {
@@ -107,8 +161,16 @@
       "title": "プロセッサと命令実行",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第3章", "href": "{guideBase}#fe-a-0301" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0301" }
+        {
+          "type": "guide",
+          "label": "解説（第2章 コンピュータシステム）",
+          "href": "{guideBase}#fe-a-0301"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（CPUと命令実行）",
+          "href": "{quizBase}?unit=fe-a-0301"
+        }
       ]
     },
     {
@@ -120,8 +182,16 @@
       "title": "主記憶・キャッシュ・補助記憶",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第3章", "href": "{guideBase}#fe-a-0302" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0302" }
+        {
+          "type": "guide",
+          "label": "解説（第2章 コンピュータシステム）",
+          "href": "{guideBase}#fe-a-0302"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（キャッシュとメモリ・補助記憶とRAID）",
+          "href": "{quizBase}?unit=fe-a-0302"
+        }
       ]
     },
     {
@@ -133,8 +203,16 @@
       "title": "入出力インタフェースとバス",
       "estimatedMin": 30,
       "links": [
-        { "type": "guide", "label": "解説書 第3章", "href": "{guideBase}#fe-a-0303" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0303" }
+        {
+          "type": "guide",
+          "label": "関連解説（第2章 コンピュータシステム）",
+          "href": "{guideBase}#fe-a-0303"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（CPUと命令実行）",
+          "href": "{quizBase}?unit=fe-a-0303"
+        }
       ]
     },
     {
@@ -146,8 +224,16 @@
       "title": "システム構成と稼働率計算",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第4章", "href": "{guideBase}#fe-a-0401" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0401" }
+        {
+          "type": "guide",
+          "label": "解説（第2章 コンピュータシステム）",
+          "href": "{guideBase}#fe-a-0401"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（システム構成と稼働率）",
+          "href": "{quizBase}?unit=fe-a-0401"
+        }
       ]
     },
     {
@@ -159,8 +245,16 @@
       "title": "オペレーティングシステムとタスク管理",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第4章", "href": "{guideBase}#fe-a-0402" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0402" }
+        {
+          "type": "guide",
+          "label": "解説なし（第2章 コンピュータシステム）",
+          "href": "{guideBase}#fe-a-0402"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（仮想記憶）",
+          "href": "{quizBase}?unit=fe-a-0402"
+        }
       ]
     },
     {
@@ -172,8 +266,16 @@
       "title": "データベース設計と正規化",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第5章", "href": "{guideBase}#fe-a-0501" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0501" }
+        {
+          "type": "guide",
+          "label": "解説（第4章 データベース）",
+          "href": "{guideBase}#fe-a-0501"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（関係モデルと正規化）",
+          "href": "{quizBase}?unit=fe-a-0501"
+        }
       ]
     },
     {
@@ -185,8 +287,16 @@
       "title": "SQL操作とトランザクション管理",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第5章", "href": "{guideBase}#fe-a-0502" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0502" }
+        {
+          "type": "guide",
+          "label": "解説（第4章 データベース）",
+          "href": "{guideBase}#fe-a-0502"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（SQL・トランザクションと障害回復）",
+          "href": "{quizBase}?unit=fe-a-0502"
+        }
       ]
     },
     {
@@ -198,8 +308,16 @@
       "title": "ネットワーク基礎とTCP/IP",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第6章", "href": "{guideBase}#fe-a-0601" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0601" }
+        {
+          "type": "guide",
+          "label": "解説（第3章 ネットワーク）",
+          "href": "{guideBase}#fe-a-0601"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（TCP/IPとプロトコル・IPアドレスとサブネット・伝送時間の計算）",
+          "href": "{quizBase}?unit=fe-a-0601"
+        }
       ]
     },
     {
@@ -211,8 +329,16 @@
       "title": "ネットワーク機器と応用プロトコル",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第6章", "href": "{guideBase}#fe-a-0602" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0602" }
+        {
+          "type": "guide",
+          "label": "解説（第3章 ネットワーク）",
+          "href": "{guideBase}#fe-a-0602"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（LANとネットワーク機器・TCP/IPとプロトコル）",
+          "href": "{quizBase}?unit=fe-a-0602"
+        }
       ]
     },
     {
@@ -224,8 +350,16 @@
       "title": "情報セキュリティ基礎と暗号技術",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第7章", "href": "{guideBase}#fe-a-0701" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0701" }
+        {
+          "type": "guide",
+          "label": "解説（第5章 セキュリティ）",
+          "href": "{guideBase}#fe-a-0701"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（暗号と認証）",
+          "href": "{quizBase}?unit=fe-a-0701"
+        }
       ]
     },
     {
@@ -237,8 +371,16 @@
       "title": "認証・攻撃手法とセキュリティ対策",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "解説書 第7章", "href": "{guideBase}#fe-a-0702" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0702" }
+        {
+          "type": "guide",
+          "label": "解説（第5章 セキュリティ）",
+          "href": "{guideBase}#fe-a-0702"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（攻撃手法・対策技術とセキュリティ管理）",
+          "href": "{quizBase}?unit=fe-a-0702"
+        }
       ]
     },
     {
@@ -250,8 +392,16 @@
       "title": "システム開発プロセスとテスト手法",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第8章", "href": "{guideBase}#fe-a-0801" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0801" }
+        {
+          "type": "guide",
+          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-0801"
+        },
+        {
+          "type": "quiz",
+          "label": "第6章から出題",
+          "href": "{quizBase}?unit=fe-a-0801"
+        }
       ]
     },
     {
@@ -263,8 +413,16 @@
       "title": "プロジェクトマネジメントの基礎",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第9章", "href": "{guideBase}#fe-a-0901" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0901" }
+        {
+          "type": "guide",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-0901"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（プロジェクトマネジメント）",
+          "href": "{quizBase}?unit=fe-a-0901"
+        }
       ]
     },
     {
@@ -276,8 +434,16 @@
       "title": "工程管理とアローダイアグラム",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第9章", "href": "{guideBase}#fe-a-0902" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0902" }
+        {
+          "type": "guide",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-0902"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（プロジェクトマネジメント）",
+          "href": "{quizBase}?unit=fe-a-0902"
+        }
       ]
     },
     {
@@ -289,8 +455,16 @@
       "title": "コスト見積りとリスク管理",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第9章", "href": "{guideBase}#fe-a-0903" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-0903" }
+        {
+          "type": "guide",
+          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-0903"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（プロジェクトマネジメント）",
+          "href": "{quizBase}?unit=fe-a-0903"
+        }
       ]
     },
     {
@@ -302,8 +476,16 @@
       "title": "ITサービスマネジメントとSLA",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第10章", "href": "{guideBase}#fe-a-1001" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1001" }
+        {
+          "type": "guide",
+          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1001"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（サービスマネジメントと監査）",
+          "href": "{quizBase}?unit=fe-a-1001"
+        }
       ]
     },
     {
@@ -315,8 +497,16 @@
       "title": "システム監査の手順と報告書",
       "estimatedMin": 30,
       "links": [
-        { "type": "guide", "label": "解説書 第10章", "href": "{guideBase}#fe-a-1002" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1002" }
+        {
+          "type": "guide",
+          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1002"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（サービスマネジメントと監査）",
+          "href": "{quizBase}?unit=fe-a-1002"
+        }
       ]
     },
     {
@@ -328,8 +518,16 @@
       "title": "内部統制とITガバナンス",
       "estimatedMin": 30,
       "links": [
-        { "type": "guide", "label": "解説書 第10章", "href": "{guideBase}#fe-a-1003" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1003" }
+        {
+          "type": "guide",
+          "label": "解説なし（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1003"
+        },
+        {
+          "type": "quiz",
+          "label": "第6章から出題",
+          "href": "{quizBase}?unit=fe-a-1003"
+        }
       ]
     },
     {
@@ -341,8 +539,16 @@
       "title": "企業活動と財務諸表・損益分岐点",
       "estimatedMin": 40,
       "links": [
-        { "type": "guide", "label": "解説書 第11章", "href": "{guideBase}#fe-a-1101" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1101" }
+        {
+          "type": "guide",
+          "label": "解説なし（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1101"
+        },
+        {
+          "type": "quiz",
+          "label": "第6章から出題",
+          "href": "{quizBase}?unit=fe-a-1101"
+        }
       ]
     },
     {
@@ -354,8 +560,16 @@
       "title": "法務（知的財産権・関連法規）",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第11章", "href": "{guideBase}#fe-a-1102" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1102" }
+        {
+          "type": "guide",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1102"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（法務と標準化）",
+          "href": "{quizBase}?unit=fe-a-1102"
+        }
       ]
     },
     {
@@ -367,8 +581,16 @@
       "title": "経営戦略とマーケティング分析",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第12章", "href": "{guideBase}#fe-a-1201" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1201" }
+        {
+          "type": "guide",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1201"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（経営戦略とシステム戦略）",
+          "href": "{quizBase}?unit=fe-a-1201"
+        }
       ]
     },
     {
@@ -380,8 +602,16 @@
       "title": "技術戦略とビジネスインダストリ",
       "estimatedMin": 30,
       "links": [
-        { "type": "guide", "label": "解説書 第12章", "href": "{guideBase}#fe-a-1202" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1202" }
+        {
+          "type": "guide",
+          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1202"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（経営戦略とシステム戦略）",
+          "href": "{quizBase}?unit=fe-a-1202"
+        }
       ]
     },
     {
@@ -393,8 +623,16 @@
       "title": "システム戦略と業務プロセス改善",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第13章", "href": "{guideBase}#fe-a-1301" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1301" }
+        {
+          "type": "guide",
+          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1301"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（経営戦略とシステム戦略）",
+          "href": "{quizBase}?unit=fe-a-1301"
+        }
       ]
     },
     {
@@ -406,8 +644,16 @@
       "title": "システム企画・要件と調達",
       "estimatedMin": 35,
       "links": [
-        { "type": "guide", "label": "解説書 第13章", "href": "{guideBase}#fe-a-1302" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-a-1302" }
+        {
+          "type": "guide",
+          "label": "解説なし（第6章 マネジメント・ストラテジ）",
+          "href": "{guideBase}#fe-a-1302"
+        },
+        {
+          "type": "quiz",
+          "label": "第6章から出題",
+          "href": "{quizBase}?unit=fe-a-1302"
+        }
       ]
     },
     {
@@ -419,8 +665,16 @@
       "title": "擬似言語の基本構造とトレース",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 1", "href": "{guideBase}#fe-b-0101" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0101" }
+        {
+          "type": "guide",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0101"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（擬似言語のトレース）",
+          "href": "{quizBase}?unit=fe-b-0101"
+        }
       ]
     },
     {
@@ -432,8 +686,16 @@
       "title": "配列・文字列の操作と走査",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 2", "href": "{guideBase}#fe-b-0102" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0102" }
+        {
+          "type": "guide",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0102"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（配列とループ）",
+          "href": "{quizBase}?unit=fe-b-0102"
+        }
       ]
     },
     {
@@ -445,8 +707,16 @@
       "title": "スタック・キュー・連結リストの実装",
       "estimatedMin": 50,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 3", "href": "{guideBase}#fe-b-0103" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0103" }
+        {
+          "type": "guide",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0103"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（リスト・スタック・キュー）",
+          "href": "{quizBase}?unit=fe-b-0103"
+        }
       ]
     },
     {
@@ -458,8 +728,16 @@
       "title": "再帰処理と木・グラフ探索",
       "estimatedMin": 50,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 4", "href": "{guideBase}#fe-b-0104" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0104" }
+        {
+          "type": "guide",
+          "label": "関連解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0104"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（探索・整列・再帰）",
+          "href": "{quizBase}?unit=fe-b-0104"
+        }
       ]
     },
     {
@@ -471,8 +749,16 @@
       "title": "探索・整列アルゴリズムの応用",
       "estimatedMin": 50,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 5", "href": "{guideBase}#fe-b-0105" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0105" }
+        {
+          "type": "guide",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0105"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（探索・整列・再帰）",
+          "href": "{quizBase}?unit=fe-b-0105"
+        }
       ]
     },
     {
@@ -484,8 +770,16 @@
       "title": "オブジェクト指向とプログラム設計",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 6", "href": "{guideBase}#fe-b-0106" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0106" }
+        {
+          "type": "guide",
+          "label": "解説なし（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0106"
+        },
+        {
+          "type": "quiz",
+          "label": "科目Bから出題",
+          "href": "{quizBase}?unit=fe-b-0106"
+        }
       ]
     },
     {
@@ -497,8 +791,16 @@
       "title": "脆弱性対策とインシデント対応",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 7", "href": "{guideBase}#fe-b-0201" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0201" }
+        {
+          "type": "guide",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0201"
+        },
+        {
+          "type": "quiz",
+          "label": "出題（セキュリティ事例）",
+          "href": "{quizBase}?unit=fe-b-0201"
+        }
       ]
     },
     {
@@ -510,8 +812,16 @@
       "title": "認証・アクセス制御とリスク評価",
       "estimatedMin": 45,
       "links": [
-        { "type": "guide", "label": "科目Bガイド 8", "href": "{guideBase}#fe-b-0202" },
-        { "type": "quiz", "label": "この単元を出題", "href": "{quizBase}?unit=fe-b-0202" }
+        {
+          "type": "guide",
+          "label": "関連解説（科目B アルゴリズムとセキュリティ）",
+          "href": "{guideBase}#fe-b-0202"
+        },
+        {
+          "type": "quiz",
+          "label": "近い問題を出題（セキュリティ事例）",
+          "href": "{quizBase}?unit=fe-b-0202"
+        }
       ]
     }
   ]

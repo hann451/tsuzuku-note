@@ -174,16 +174,25 @@ test('P0-1: importAll(replace) also clears demoMode=false and demoCleared=true',
   assert.deepEqual((await store.list('tasks')).map((tk) => tk.id), ['t_rep']);
 });
 
-test('Brief 7 #2: status-changed demo unitProgress stays demo-origin, resets on clearDemoData, and new post-clear progress is real', async () => {
+test('P0-2 (Audit): edited demo task/todo/unitProgress drops demo flag and survives clearDemoData; trial sessions are cleared with checkbox & Undo', async () => {
   const store = createMemoryStore();
   await store.init();
   await seedDemoIfNeeded(store, samplePack, new Date(2026, 11, 26, 10, 0, 0));
 
-  // Simulate user changing status of demo unit u-2 in Map screen (without passing demo: true explicitly)
+  // 1. User edits a demo task (t_demo_01) -> no longer carries demo:true -> survives clearDemoData
+  const demoTask1 = await store.get('tasks', 't_demo_01');
+  assert.equal(demoTask1.demo, true);
+  await store.put('tasks', {
+    ...demoTask1,
+    demo: false,
+    title: '編集したサンプル課題',
+  });
+  const editedTask1 = await store.get('tasks', 't_demo_01');
+  assert.notEqual(editedTask1.demo, true);
+
+  // 2. User updates demo unitProgress u-2 without passing demo:true -> does NOT inherit demo:true
   const existingU2 = await store.get('unitProgress', 'fe-sample:u-2');
   assert.equal(existingU2.demo, true);
-  assert.equal(existingU2.totalMin, 35);
-
   await store.put('unitProgress', {
     id: 'fe-sample:u-2',
     packId: 'fe-sample',
@@ -193,48 +202,46 @@ test('Brief 7 #2: status-changed demo unitProgress stays demo-origin, resets on 
     lastStudiedAt: existingU2.lastStudiedAt,
     totalMin: existingU2.totalMin,
   });
-
-  // Also user sets status on untouched non-demo unit u-3
-  await store.put('unitProgress', {
-    id: 'fe-sample:u-3',
-    packId: 'fe-sample',
-    unitId: 'u-3',
-    status: 'learning',
-    review: null,
-    lastStudiedAt: null,
-    totalMin: 15,
-  });
-
   const updatedU2 = await store.get('unitProgress', 'fe-sample:u-2');
-  assert.equal(updatedU2.demo, true, 'Demo-origin unitProgress must preserve demo:true after status change');
+  assert.notEqual(updatedU2.demo, true, 'store.put must NOT auto-inherit demo:true');
+
+  // 3. User records a trial session while demoMode is active (demoTrial: true)
+  await store.put('sessions', {
+    id: 's_trial_01',
+    trackId: 'exam',
+    ref: { type: 'unit', id: 'u-1', packId: 'fe-sample' },
+    startedAt: '2026-12-26T10:00:00+09:00',
+    endedAt: '2026-12-26T10:15:00+09:00',
+    pausedMs: 0,
+    dayKey: '2026-12-26',
+    demoTrial: true,
+  });
 
   const summary = summarizeDemoData(store);
-  assert.equal(summary.demo.unitProgress, 3);
-  assert.equal(summary.user.unitProgress, 1);
+  assert.equal(summary.trialSessions, 1);
+  assert.equal(summary.demo.tasks, 2); // t_demo_02, t_demo_03
+  assert.equal(summary.user.tasks, 1); // edited t_demo_01
+  assert.equal(summary.demo.unitProgress, 2); // u-1, u-4
+  assert.equal(summary.user.unitProgress, 1); // edited u-2
 
-  await clearDemoData(store);
+  // 4. Clear demo with includeTrialSessions: true -> demo records & trial session removed; edited items kept
+  const receipt = await clearDemoData(store, { includeTrialSessions: true });
+  assert.ok(await store.get('tasks', 't_demo_01'), 'Edited demo task must survive clearDemoData');
+  assert.equal(await store.get('tasks', 't_demo_02'), null);
+  assert.ok(await store.get('unitProgress', 'fe-sample:u-2'), 'Edited unitProgress must survive');
+  assert.equal(await store.get('unitProgress', 'fe-sample:u-1'), null);
+  assert.equal(await store.get('sessions', 's_trial_01'), null, 'Trial session must be cleared when opted in');
 
-  // Demo unit u-2 is soft-deleted (reset to untouched); user unit u-3 survives intact
-  assert.equal(await store.get('unitProgress', 'fe-sample:u-2'), null);
-  const survivingU3 = await store.get('unitProgress', 'fe-sample:u-3');
-  assert.ok(survivingU3);
-  assert.equal(survivingU3.totalMin, 15);
-  assert.notEqual(survivingU3.demo, true);
+  // 5. Undo restores both demo records and trial session
+  await restoreDemoData(store, receipt);
+  assert.ok(await store.get('tasks', 't_demo_02'));
+  const revivedTrial = await store.get('sessions', 's_trial_01');
+  assert.ok(revivedTrial);
+  assert.equal(revivedTrial.demoTrial, true);
 
-  // User later studies u-2 AFTER clearing demo -> must NOT inherit demo:true from tombstone
-  await store.put('unitProgress', {
-    id: 'fe-sample:u-2',
-    packId: 'fe-sample',
-    unitId: 'u-2',
-    status: 'learning',
-    review: null,
-    lastStudiedAt: null,
-    totalMin: 20,
-  });
-  const realU2 = await store.get('unitProgress', 'fe-sample:u-2');
-  assert.ok(realU2);
-  assert.equal(realU2.totalMin, 20);
-  assert.notEqual(realU2.demo, true);
+  // 6. Clear demo with includeTrialSessions: false -> keeps trial session
+  await clearDemoData(store, { includeTrialSessions: false });
+  assert.ok(await store.get('sessions', 's_trial_01'), 'Trial session must remain when unchecked');
 });
 
 test('Brief 7 #1 + Swarm: restoreDemoData revives ONLY cleared demo IDs and never rolls back post-clear user operations', async () => {

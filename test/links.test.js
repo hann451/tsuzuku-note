@@ -241,8 +241,8 @@ test('Brief 6 / Finding 4: resolveLinkHref & resolveSessionLinks return both gui
   assert.deepEqual(
     both.map((l) => [l.type, l.label, l.href]),
     [
-      ['guide', '解説書', 'https://guide.example.com/doc#fe-a-0101'],
-      ['quiz', 'クイズ', 'https://quiz.example.com/app?unit=fe-a-0101'],
+      ['guide', '解説書 第1章', 'https://guide.example.com/doc#fe-a-0101'],
+      ['quiz', 'この単元を出題', 'https://quiz.example.com/app?unit=fe-a-0101'],
     ]
   );
 
@@ -340,7 +340,7 @@ test('Brief 8: fe-sample.json defaultLinks resolve unit guide/quiz and minimal l
     'https://hann451.github.io/fe-exam-site/quiz.html?unit=fe-a-0101'
   );
 
-  // resolveSessionLinks resolves both guide and quiz for unit on empty settings
+  // resolveSessionLinks preserves pack link labels consistently across all screens (P0-4)
   const unitLinks = resolveSessionLinks({
     unit,
     settings: emptySettings,
@@ -349,8 +349,8 @@ test('Brief 8: fe-sample.json defaultLinks resolve unit guide/quiz and minimal l
   assert.deepEqual(
     unitLinks.map((l) => [l.type, l.label, l.href]),
     [
-      ['guide', '解説書', 'https://hann451.github.io/fe-exam-site/learn.html#fe-a-0101'],
-      ['quiz', 'クイズ', 'https://hann451.github.io/fe-exam-site/quiz.html?unit=fe-a-0101'],
+      ['guide', '解説（第1章 基礎理論）', 'https://hann451.github.io/fe-exam-site/learn.html#fe-a-0101'],
+      ['quiz', '出題（数値表現と基数変換）', 'https://hann451.github.io/fe-exam-site/quiz.html?unit=fe-a-0101'],
     ]
   );
 

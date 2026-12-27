@@ -1,17 +1,35 @@
-const VALID_ROUTES = new Set([
+const PUBLIC_ROUTES = new Set([
   '/today',
   '/plan',
   '/map',
   '/record',
   '/settings',
   '/session',
-  '/dev/kit',
 ]);
 
-export function parseRoute(hash = window.location.hash) {
+export function isDevMode(
+  search = typeof window !== 'undefined' ? window.location.search : '',
+  hash = typeof window !== 'undefined' ? window.location.hash : ''
+) {
+  try {
+    const searchParams = new URLSearchParams(search || '');
+    if (searchParams.get('dev') === '1') return true;
+    const hashQuery = (hash || '').split('?')[1] || '';
+    const hashParams = new URLSearchParams(hashQuery);
+    return hashParams.get('dev') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function parseRoute(
+  hash = typeof window !== 'undefined' ? window.location.hash : '',
+  { devMode = isDevMode() } = {}
+) {
   const raw = (hash || '').replace(/^#/, '');
   const path = raw.split('?')[0] || '/today';
-  if (VALID_ROUTES.has(path)) return path;
+  if (PUBLIC_ROUTES.has(path)) return path;
+  if (path === '/dev/kit' && devMode) return path;
   return '/today';
 }
 

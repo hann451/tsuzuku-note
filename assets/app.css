@@ -20,11 +20,11 @@
   --on-ink: #FFFFFF;
   --danger: #9B1C1C;
 
-  /* Heatmap 5-level monochrome tokens (light: 0 = border only, 1..4 light -> ink) */
+  /* Heatmap 5-level monochrome tokens (>=3:1 contrast against --surface #FFFFFF for levels 1..4) */
   --hm-0: transparent;
-  --hm-1: #DCDCD7;
-  --hm-2: #A6A6A0;
-  --hm-3: #63635E;
+  --hm-1: #94948E;
+  --hm-2: #6B6B66;
+  --hm-3: #3D3D3A;
   --hm-4: #111111;
 
   /* Shadow: only on bottom sheet in light mode; none on cards */
@@ -94,9 +94,9 @@
     --on-ink: #0E0E0E;
     --danger: #F2A0A0;
     --hm-0: transparent;
-    --hm-1: #303030;
-    --hm-2: #5C5C5C;
-    --hm-3: #A3A3A3;
+    --hm-1: #666666;
+    --hm-2: #8F8F8F;
+    --hm-3: #BDBDBD;
     --hm-4: #F2F2F2;
     --shadow-sheet: none;
     --scrim: rgb(0 0 0 / 0.62);
@@ -820,11 +820,23 @@ dialog.sheet-dialog::backdrop {
 
 .sheet-body {
   padding: var(--s-4);
+  min-height: 0;
+  flex: 1 1 auto;
   overflow-y: auto;
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: var(--s-4);
+}
+
+.sheet-footer {
+  flex-shrink: 0;
+  padding: var(--s-3) var(--s-4);
+  border-top: 1px solid var(--line);
+  background-color: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
 }
 
 .sheet-actions-col {
@@ -1517,7 +1529,7 @@ body.has-minibar .shell-main {
   gap: 5px;
   min-height: 44px;
   max-width: 100%;
-  padding: 0 12px;
+  padding: 6px 12px;
   border-radius: var(--r-chip);
   border: 1px solid var(--line);
   background-color: var(--bg);
@@ -1525,9 +1537,9 @@ body.has-minibar .shell-main {
   font-size: var(--text-footnote);
   line-height: var(--lh-footnote);
   font-weight: 500;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
 }
 
 .section-block + .section-block {
@@ -1652,6 +1664,35 @@ body.has-minibar .shell-main {
   display: flex;
   flex-wrap: wrap;
   gap: var(--s-2);
+}
+
+.home-screen-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--s-2);
+  padding: var(--s-2) var(--s-2) var(--s-2) var(--s-3);
+  margin-bottom: var(--s-3);
+  border-radius: var(--r-btn);
+  border: 1px solid var(--line-strong);
+  background-color: var(--surface);
+}
+
+.home-screen-banner .home-screen-hint {
+  margin: 0;
+  padding: 6px 0;
+  color: var(--ink-2);
+}
+
+.home-screen-dismiss-btn {
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-chip);
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
 }
 
 .home-screen-hint {
@@ -1968,7 +2009,7 @@ body.has-minibar .shell-main {
   gap: 6px;
   min-height: 44px;
   max-width: 100%;
-  padding: 0 16px;
+  padding: 8px 14px;
   border-radius: var(--r-btn);
   border: 1px solid var(--line-strong);
   background-color: var(--surface);
@@ -1976,6 +2017,30 @@ body.has-minibar .shell-main {
   font-size: var(--text-subhead);
   line-height: var(--lh-subhead);
   font-weight: 500;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.session-awake-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-strong);
+  background-color: var(--surface);
+  color: var(--ink-2);
+  font-size: var(--text-footnote);
+  font-weight: 500;
+}
+
+.session-awake-toggle.is-on {
+  border-color: var(--ink);
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .session-links-empty {
@@ -2076,6 +2141,12 @@ body.has-minibar .shell-main {
   font-size: var(--text-subhead);
   line-height: var(--lh-subhead);
   font-weight: 600;
+}
+
+.rating-btn--secondary {
+  background-color: var(--surface);
+  color: var(--ink);
+  border-color: var(--line-strong);
 }
 
 .rating-btn:disabled {
@@ -2558,6 +2629,7 @@ dialog.alert-dialog::backdrop {
 }
 
 .heatmap-cell {
+  position: relative;
   width: 100%;
   aspect-ratio: 1 / 1;
   border-radius: 3px;
@@ -2565,6 +2637,18 @@ dialog.alert-dialog::backdrop {
   background-color: var(--hm-0);
   padding: 0;
   min-width: 0;
+}
+
+.heatmap-cell.is-minline::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background-color: var(--ink);
+  transform: translate(-50%, -50%);
 }
 
 .heatmap-cell[data-level="1"] { background-color: var(--hm-1); border-color: var(--hm-1); }
@@ -2893,6 +2977,42 @@ dialog.alert-dialog::backdrop {
   grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: var(--s-2);
   padding: var(--s-3) var(--s-4);
+}
+
+.import-summary-grid {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.import-summary-box {
+  padding: var(--s-3);
+  border-radius: var(--r-btn);
+  border: 1px solid var(--line);
+  background-color: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.import-summary-title {
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.import-summary-line {
+  font-size: var(--text-subhead);
+  line-height: var(--lh-subhead);
+  color: var(--ink-2);
+}
+
+.import-paste-textarea {
+  min-height: 140px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 /* Spinbutton (+/-) */

@@ -1,5 +1,5 @@
 import { addDays, diffDays, getDayKey, parseDayKey } from './daykey.js';
-import { getSessionDurationMin } from './today.js';
+import { getSessionEffectiveMs } from './today.js';
 
 /**
  * Return the Monday dayKey of the calendar week containing `dayKey`.
@@ -12,14 +12,19 @@ export function getWeekStartDayKey(dayKey) {
 }
 
 /**
- * Aggregate total floored study minutes per dayKey from non-deleted sessions.
+ * Aggregate total study minutes per dayKey from non-deleted sessions.
+ * Sums whole seconds per day before flooring to minutes (P2-10).
  */
 export function aggregateMinutesByDay(sessions = []) {
-  const map = new Map();
+  const secMap = new Map();
   for (const s of sessions) {
     if (!s || s.deletedAt || !s.dayKey) continue;
-    const min = getSessionDurationMin(s);
-    map.set(s.dayKey, (map.get(s.dayKey) || 0) + min);
+    const sec = Math.floor(getSessionEffectiveMs(s) / 1000);
+    secMap.set(s.dayKey, (secMap.get(s.dayKey) || 0) + sec);
+  }
+  const map = new Map();
+  for (const [dk, sec] of secMap.entries()) {
+    map.set(dk, Math.floor(sec / 60));
   }
   return map;
 }
@@ -141,18 +146,25 @@ export function countUnexportedSessions(sessions = [], lastExportAt = null) {
 export function computeWeeklySummary({ sessions = [], todayKey, weeklyTargetMin = null }) {
   const weekStart = getWeekStartDayKey(todayKey);
   const weekEnd = addDays(weekStart, 6);
-  const byTrack = { exam: 0, research: 0, assignment: 0 };
-  let totalMin = 0;
+  const secByTrack = { exam: 0, research: 0, assignment: 0 };
+  let totalSec = 0;
 
   for (const s of sessions) {
     if (!s || s.deletedAt || !s.dayKey) continue;
     if (s.dayKey < weekStart || s.dayKey > weekEnd) continue;
-    const min = getSessionDurationMin(s);
-    totalMin += min;
-    if (s.trackId && Object.prototype.hasOwnProperty.call(byTrack, s.trackId)) {
-      byTrack[s.trackId] += min;
+    const sec = Math.floor(getSessionEffectiveMs(s) / 1000);
+    totalSec += sec;
+    if (s.trackId && Object.prototype.hasOwnProperty.call(secByTrack, s.trackId)) {
+      secByTrack[s.trackId] += sec;
     }
   }
+
+  const byTrack = {
+    exam: Math.floor(secByTrack.exam / 60),
+    research: Math.floor(secByTrack.research / 60),
+    assignment: Math.floor(secByTrack.assignment / 60),
+  };
+  const totalMin = Math.floor(totalSec / 60);
 
   let targetTotalMin = 0;
   if (weeklyTargetMin && typeof weeklyTargetMin === 'object') {

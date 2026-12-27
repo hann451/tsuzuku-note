@@ -1,5 +1,6 @@
-import { diffDays, getDayKey } from './daykey.js';
+import { diffDays, formatLocalISO, getDayKey } from './daykey.js';
 import { computeReviewQueue } from './review.js';
+import { computeActiveElapsedMs } from './session.js';
 
 export const ASSIGNMENT_SECTION_LIMIT = 5;
 export const TODO_VISIBLE_LIMIT = 5;
@@ -422,24 +423,140 @@ export function computeUrgentDeadlineOverflow({
 
 /**
  * Compute today's total study minutes and breakdown by trackId.
+ * Sums whole seconds across sessions before flooring to minutes (P2-10),
+ * and optionally includes an active session's elapsed seconds (P1-12).
  */
-export function computeTodayTotals({ sessions = [], todayKey }) {
-  const byTrack = { exam: 0, research: 0, assignment: 0 };
-  let totalMin = 0;
+export function computeTodayTotals({
+  sessions = [],
+  todayKey,
+  activeSession = null,
+  nowMs = Date.now(),
+}) {
+  const secByTrack = { exam: 0, research: 0, assignment: 0 };
+  let totalSec = 0;
   let count = 0;
 
   for (const s of sessions) {
     if (!s || s.deletedAt) continue;
     if (s.dayKey !== todayKey) continue;
-    const min = getSessionDurationMin(s);
-    totalMin += min;
+    const sec = Math.floor(getSessionEffectiveMs(s) / 1000);
+    totalSec += sec;
     count += 1;
-    if (s.trackId && Object.prototype.hasOwnProperty.call(byTrack, s.trackId)) {
-      byTrack[s.trackId] += min;
+    if (s.trackId && Object.prototype.hasOwnProperty.call(secByTrack, s.trackId)) {
+      secByTrack[s.trackId] += sec;
     }
   }
 
-  return { totalMin, byTrack, count };
+  let activeSec = 0;
+  let includesActive = false;
+  if (activeSession) {
+    const activeMs = computeActiveElapsedMs(activeSession, nowMs);
+    activeSec = Math.floor(activeMs / 1000);
+    includesActive = true;
+  }
+
+  const byTrack = {
+    exam: Math.floor(secByTrack.exam / 60),
+    research: Math.floor(secByTrack.research / 60),
+    assignment: Math.floor(secByTrack.assignment / 60),
+  };
+
+  return {
+    totalMin: Math.floor(totalSec / 60),
+    totalMinWithActive: Math.floor((totalSec + activeSec) / 60),
+    includesActive,
+    byTrack,
+    count,
+  };
+}
+
+/**
+ * Determine whether the iOS Safari "Add to Home Screen" warning banner should be shown (P0-3).
+ * Shown whenever running in iOS Safari tab (!isStandalone) unless dismissed within the last 7 days.
+ */
+export const HOME_SCREEN_HINT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function shouldShowHomeScreenHint({
+  isIOS = false,
+  isStandalone = false,
+  dismissedAt = null,
+  nowMs = Date.now(),
+} = {}) {
+  if (!isIOS || isStandalone) return false;
+  if (!dismissedAt) return true;
+  const dismissedMs = Date.parse(dismissedAt);
+  if (Number.isNaN(dismissedMs)) return true;
+  return nowMs - dismissedMs >= HOME_SCREEN_HINT_COOLDOWN_MS;
+}
+
+/**
+ * Read the latest dayLog from store and apply an atomic mutation (P1-4).
+ * Prevents concurrent or rapid actions + Undo from clobbering sibling updates.
+ */
+export async function mutateDayLog(store, dayKey, mutator) {
+  const existing = await store.get('dayLogs', dayKey);
+  const base = existing
+    ? {
+        completedToday: [],
+        hidden: [],
+        deferred: [],
+        ...existing,
+        completedToday: Array.isArray(existing.completedToday)
+          ? existing.completedToday.slice()
+          : [],
+        hidden: Array.isArray(existing.hidden) ? existing.hidden.slice() : [],
+        deferred: Array.isArray(existing.deferred) ? existing.deferred.slice() : [],
+      }
+    : {
+        id: dayKey,
+        lightMode: false,
+        minLineDone: false,
+        hidden: [],
+        deferred: [],
+        completedToday: [],
+      };
+  const next = mutator(base);
+  return store.put('dayLogs', {
+    ...next,
+    id: dayKey,
+    updatedAt: formatLocalISO(new Date()),
+  });
+}
+
+export function addCompletedTodayEntry(store, dayKey, entry) {
+  return mutateDayLog(store, dayKey, (log) => {
+    const filtered = (log.completedToday || []).filter((e) => e && e.itemId !== entry.itemId);
+    filtered.push(entry);
+    return { ...log, completedToday: filtered };
+  });
+}
+
+export function removeCompletedTodayEntry(store, dayKey, itemId) {
+  return mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    completedToday: (log.completedToday || []).filter((e) => e && e.itemId !== itemId),
+  }));
+}
+
+export function addDayLogListId(store, dayKey, field, id) {
+  return mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    [field]: Array.from(new Set([...(log[field] || []), id])),
+  }));
+}
+
+export function removeDayLogListId(store, dayKey, field, id) {
+  return mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    [field]: (log[field] || []).filter((x) => x !== id),
+  }));
+}
+
+export function setDayLogMinLineDone(store, dayKey, done) {
+  return mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    minLineDone: Boolean(done),
+  }));
 }
 
 /**

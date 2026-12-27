@@ -9,7 +9,7 @@
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-acba852990';
+const SHELL_CACHE = 'shell-dc83eceab9';
 const CONTENT_CACHE = 'content-v1';
 
 const SHELL_ASSETS = [
@@ -60,13 +60,22 @@ const SHELL_ASSETS = [
   './src/ui/screens/shell.js',
   './src/ui/screens/today.js',
 ];
+
+const CONTENT_ASSETS = [
+  './content/packs/fe-sample.json',
+];
 // <sw-precache-end>
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) =>
-      cache.addAll(SHELL_ASSETS.map((u) => new Request(u, { cache: 'reload' })))
-    )
+    Promise.all([
+      caches.open(SHELL_CACHE).then((cache) =>
+        cache.addAll(SHELL_ASSETS.map((u) => new Request(u, { cache: 'reload' })))
+      ),
+      caches.open(CONTENT_CACHE).then((cache) =>
+        cache.addAll(CONTENT_ASSETS.map((u) => new Request(u, { cache: 'reload' })))
+      ),
+    ])
   );
 });
 

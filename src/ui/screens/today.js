@@ -26,9 +26,15 @@ import {
   UNEXPORTED_SESSION_WARN_THRESHOLD,
 } from '../../domain/streak.js';
 import {
+  addCompletedTodayEntry,
+  addDayLogListId,
   computeResumeCard,
   computeTodaySections,
   computeTodayTotals,
+  removeCompletedTodayEntry,
+  removeDayLogListId,
+  setDayLogMinLineDone,
+  shouldShowHomeScreenHint,
 } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
@@ -44,6 +50,18 @@ function isStandaloneMode() {
     globalThis.matchMedia?.('(display-mode: standalone)')?.matches ||
       globalThis.navigator?.standalone === true
   );
+}
+
+function isIOSBrowser() {
+  const ua = globalThis.navigator?.userAgent || '';
+  if (/iPad|iPhone|iPod/.test(ua)) return true;
+  if (
+    globalThis.navigator?.platform === 'MacIntel' &&
+    (globalThis.navigator?.maxTouchPoints || 0) > 1
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function getOrCreateDayLog(dayLogs, todayKey) {
@@ -268,10 +286,16 @@ export function openAddTaskSheet({ store, todayKey, defaultTrack = 'assignment',
           doneAt: null,
           deletedAt: null,
         };
-        await store.put('tasks', record);
-        close('saved');
-        showToast(t('taskAdd.toastAdded'));
-        if (onSaved) onSaved(record);
+        try {
+          await store.put('tasks', record);
+          close('saved');
+          showToast(t('taskAdd.toastAdded'));
+          if (onSaved) onSaved(record);
+        } catch {
+          submitting = false;
+          submitBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
       }
 
       titleInput.addEventListener('keydown', (e) => {
@@ -359,17 +383,24 @@ export function openTodoEditSheet({ todo, store, onRefresh }) {
         if (toggling) return;
         toggling = true;
         toggleDoneBtn.disabled = true;
-        const nowIso = formatLocalISO(new Date());
-        const nextDone = !todo.done;
-        await store.put('todos', {
-          ...todo,
-          done: nextDone,
-          doneAt: nextDone ? nowIso : null,
-          updatedAt: nowIso,
-        });
-        close('status');
-        showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'));
-        if (onRefresh) onRefresh();
+        try {
+          const nowIso = formatLocalISO(new Date());
+          const nextDone = !todo.done;
+          await store.put('todos', {
+            ...todo,
+            demo: false,
+            done: nextDone,
+            doneAt: nextDone ? nowIso : null,
+            updatedAt: nowIso,
+          });
+          close('status');
+          showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'));
+          if (onRefresh) onRefresh();
+        } catch {
+          toggling = false;
+          toggleDoneBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
       });
 
       saveRow.append(saveBtn, toggleDoneBtn);
@@ -409,15 +440,22 @@ export function openTodoEditSheet({ todo, store, onRefresh }) {
         saving = true;
         saveBtn.disabled = true;
         const nextMemo = memoInput.value.trim() || null;
-        await store.put('todos', {
-          ...todo,
-          title: nextTitle,
-          memo: nextMemo,
-          updatedAt: formatLocalISO(new Date()),
-        });
-        close('saved');
-        showToast(t('today.todoToastSaved'));
-        if (onRefresh) onRefresh();
+        try {
+          await store.put('todos', {
+            ...todo,
+            demo: false,
+            title: nextTitle,
+            memo: nextMemo,
+            updatedAt: formatLocalISO(new Date()),
+          });
+          close('saved');
+          showToast(t('today.todoToastSaved'));
+          if (onRefresh) onRefresh();
+        } catch {
+          saving = false;
+          saveBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
       });
 
       setTimeout(() => titleInput.focus(), 60);
@@ -568,22 +606,21 @@ function openRowContextSheet({
       deferBtn.className = 'btn btn-secondary pressable';
       deferBtn.textContent = t('today.menuDefer');
       deferBtn.addEventListener('click', async () => {
-        const prevLog = getOrCreateDayLog(dayLogs, todayKey);
-        const nextLog = {
-          ...prevLog,
-          deferred: Array.from(new Set([...(prevLog.deferred || []), item.excludeId])),
-        };
-        await store.put('dayLogs', nextLog);
-        close('defer');
-        onRefresh();
-        showToast(t('today.toastDeferred'), {
-          actionLabel: t('today.toastUndo'),
-          durationMs: 4000,
-          onAction: async () => {
-            await store.put('dayLogs', prevLog);
-            onRefresh();
-          },
-        });
+        try {
+          await addDayLogListId(store, todayKey, 'deferred', item.excludeId);
+          close('defer');
+          onRefresh();
+          showToast(t('today.toastDeferred'), {
+            actionLabel: t('today.toastUndo'),
+            durationMs: 4000,
+            onAction: async () => {
+              await removeDayLogListId(store, todayKey, 'deferred', item.excludeId);
+              onRefresh();
+            },
+          });
+        } catch {
+          showToast(t('common.storageFullError'));
+        }
       });
 
       const hideBtn = document.createElement('button');
@@ -591,22 +628,21 @@ function openRowContextSheet({
       hideBtn.className = 'btn btn-secondary pressable';
       hideBtn.textContent = t('today.menuHide');
       hideBtn.addEventListener('click', async () => {
-        const prevLog = getOrCreateDayLog(dayLogs, todayKey);
-        const nextLog = {
-          ...prevLog,
-          hidden: Array.from(new Set([...(prevLog.hidden || []), item.excludeId])),
-        };
-        await store.put('dayLogs', nextLog);
-        close('hide');
-        onRefresh();
-        showToast(t('today.toastHidden'), {
-          actionLabel: t('today.toastUndo'),
-          durationMs: 4000,
-          onAction: async () => {
-            await store.put('dayLogs', prevLog);
-            onRefresh();
-          },
-        });
+        try {
+          await addDayLogListId(store, todayKey, 'hidden', item.excludeId);
+          close('hide');
+          onRefresh();
+          showToast(t('today.toastHidden'), {
+            actionLabel: t('today.toastUndo'),
+            durationMs: 4000,
+            onAction: async () => {
+              await removeDayLogListId(store, todayKey, 'hidden', item.excludeId);
+              onRefresh();
+            },
+          });
+        } catch {
+          showToast(t('common.storageFullError'));
+        }
       });
 
       const detailBtn = document.createElement('button');
@@ -715,6 +751,23 @@ function openClearDemoConfirmSheet({ store, onConfirm }) {
       summaryWrap.append(delBox, keepBox);
       wrap.appendChild(summaryWrap);
 
+      let trialCheckbox = null;
+      if (summary.trialSessions > 0) {
+        const trialRow = document.createElement('label');
+        trialRow.className = 'checkbox-row';
+        trialCheckbox = document.createElement('input');
+        trialCheckbox.type = 'checkbox';
+        trialCheckbox.checked = true;
+        const trialText = document.createElement('span');
+        trialText.className = 't-subhead';
+        trialText.style.color = 'var(--ink)';
+        trialText.textContent = t('today.demoClearTrialLabel', {
+          count: summary.trialSessions,
+        });
+        trialRow.append(trialCheckbox, trialText);
+        wrap.appendChild(trialRow);
+      }
+
       const actions = document.createElement('div');
       actions.className = 'sheet-actions-col';
       actions.style.gap = '10px';
@@ -737,7 +790,8 @@ function openClearDemoConfirmSheet({ store, onConfirm }) {
         confirmBtn.disabled = true;
         cancelBtn.disabled = true;
         try {
-          if (onConfirm) await onConfirm();
+          const includeTrialSessions = trialCheckbox ? Boolean(trialCheckbox.checked) : true;
+          if (onConfirm) await onConfirm({ includeTrialSessions });
         } finally {
           close('cleared');
         }
@@ -814,9 +868,16 @@ export function renderTodayScreen(
     ? 0
     : countUnexportedSessions(sessions, settings?.lastExportAt);
   const standalone = isStandaloneMode();
-  const totals = computeTodayTotals({ sessions, todayKey });
+  const activeSession = snap.activeSession || null;
+  const totals = computeTodayTotals({
+    sessions,
+    todayKey,
+    activeSession,
+    nowMs: now.getTime(),
+  });
 
   const pendingRefreshTimers = [];
+  let activeTotalTimer = null;
 
   function navigateToPlan(segment) {
     if (onOpenPlanSegment) {
@@ -831,27 +892,32 @@ export function renderTodayScreen(
     const prev = { ...todo };
     const nowIso = formatLocalISO(new Date());
     const nextDone = !todo.done;
-    await store.put('todos', {
-      ...prev,
-      done: nextDone,
-      doneAt: nextDone ? nowIso : null,
-      updatedAt: nowIso,
-    });
-    onRefresh();
-    showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
-      actionLabel: t('today.toastUndo'),
-      durationMs: 4000,
-      onAction: async () => {
-        await store.put('todos', {
-          ...prev,
-          updatedAt: formatLocalISO(new Date()),
-        });
-        onRefresh();
-      },
-    });
+    try {
+      await store.put('todos', {
+        ...prev,
+        demo: false,
+        done: nextDone,
+        doneAt: nextDone ? nowIso : null,
+        updatedAt: nowIso,
+      });
+      onRefresh();
+      showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
+        actionLabel: t('today.toastUndo'),
+        durationMs: 4000,
+        onAction: async () => {
+          await store.put('todos', {
+            ...prev,
+            updatedAt: formatLocalISO(new Date()),
+          });
+          onRefresh();
+        },
+      });
+    } catch {
+      showToast(t('common.storageFullError'));
+    }
   }
 
-  // Helper: Complete assignment/unit item (records into dayLog.completedToday for stable roster)
+  // Helper: Complete assignment/unit item (atomic read-modify-write on dayLogs, P1-4)
   async function handleCompleteItem(item, checkBtn) {
     if (checkBtn && checkBtn.dataset.done === '1') return;
     if (checkBtn) {
@@ -861,81 +927,80 @@ export function renderTodayScreen(
     }
 
     const nowIso = formatLocalISO(new Date());
-    const prevLog = {
-      ...dayLog,
-      completedToday: [...(dayLog.completedToday || [])],
-    };
     let undoEntityFn = null;
     let completedEntry = null;
 
-    if (item.ref.type === 'task' && item.task) {
-      const prevTask = { ...item.task };
-      await store.put('tasks', {
-        ...prevTask,
-        status: 'done',
-        doneAt: nowIso,
-        updatedAt: nowIso,
-      });
-      completedEntry = {
-        itemId: item.itemId,
-        excludeId: item.excludeId,
-        slot: item.slot,
-        trackId: item.trackId,
-        ref: { type: 'task', id: item.task.id },
-        title: item.title,
-        subtitle: item.nextStep || null,
-      };
-      undoEntityFn = async () => {
-        await store.put('tasks', { ...prevTask, updatedAt: formatLocalISO(new Date()) });
-      };
-    } else if (item.ref.type === 'unit' && item.unit) {
-      const progressId = `${item.ref.packId}:${item.ref.id}`;
-      const prevProgress = item.unitProgress ? { ...item.unitProgress } : null;
-      const nextReview = applyReviewRating(prevProgress, 2, todayKey, {
-        markCompleted: true,
-      });
-      await store.put('unitProgress', {
-        id: progressId,
-        packId: item.ref.packId,
-        unitId: item.ref.id,
-        status: nextReview.status,
-        review: nextReview.review,
-        lastStudiedAt: nowIso,
-        totalMin: prevProgress?.totalMin || 0,
-        updatedAt: nowIso,
-      });
-      completedEntry = {
-        itemId: item.itemId,
-        excludeId: progressId,
-        slot: 'exam',
-        trackId: 'exam',
-        ref: { type: 'unit', id: item.ref.id, packId: item.ref.packId },
-        title: item.title,
-        isReview: Boolean(item.isReview),
-        prevProgress,
-      };
-      undoEntityFn = async () => {
-        if (prevProgress) {
-          await store.put('unitProgress', {
-            ...prevProgress,
-            updatedAt: formatLocalISO(new Date()),
-          });
-        } else {
-          await store.remove('unitProgress', progressId);
-        }
-      };
-    }
+    try {
+      if (item.ref.type === 'task' && item.task) {
+        const prevTask = { ...item.task };
+        await store.put('tasks', {
+          ...prevTask,
+          demo: false,
+          status: 'done',
+          doneAt: nowIso,
+          updatedAt: nowIso,
+        });
+        completedEntry = {
+          itemId: item.itemId,
+          excludeId: item.excludeId,
+          slot: item.slot,
+          trackId: item.trackId,
+          ref: { type: 'task', id: item.task.id },
+          title: item.title,
+          subtitle: item.nextStep || null,
+        };
+        undoEntityFn = async () => {
+          await store.put('tasks', { ...prevTask, updatedAt: formatLocalISO(new Date()) });
+        };
+      } else if (item.ref.type === 'unit' && item.unit) {
+        const progressId = `${item.ref.packId}:${item.ref.id}`;
+        const prevProgress = item.unitProgress ? { ...item.unitProgress } : null;
+        const nextReview = applyReviewRating(prevProgress, 2, todayKey, {
+          markCompleted: true,
+        });
+        await store.put('unitProgress', {
+          id: progressId,
+          packId: item.ref.packId,
+          unitId: item.ref.id,
+          status: nextReview.status,
+          review: nextReview.review,
+          lastStudiedAt: nowIso,
+          totalMin: prevProgress?.totalMin || 0,
+          updatedAt: nowIso,
+        });
+        completedEntry = {
+          itemId: item.itemId,
+          excludeId: progressId,
+          slot: 'exam',
+          trackId: 'exam',
+          ref: { type: 'unit', id: item.ref.id, packId: item.ref.packId },
+          title: item.title,
+          isReview: Boolean(item.isReview),
+          prevProgress,
+        };
+        undoEntityFn = async () => {
+          if (prevProgress) {
+            await store.put('unitProgress', {
+              ...prevProgress,
+              updatedAt: formatLocalISO(new Date()),
+            });
+          } else {
+            await store.remove('unitProgress', progressId);
+          }
+        };
+      }
 
-    if (completedEntry) {
-      const nextCompleted = (prevLog.completedToday || []).filter(
-        (e) => e && e.itemId !== completedEntry.itemId
-      );
-      nextCompleted.push(completedEntry);
-      await store.put('dayLogs', {
-        ...prevLog,
-        completedToday: nextCompleted,
-        updatedAt: nowIso,
-      });
+      if (completedEntry) {
+        await addCompletedTodayEntry(store, todayKey, completedEntry);
+      }
+    } catch {
+      if (checkBtn) {
+        delete checkBtn.dataset.done;
+        checkBtn.classList.remove('is-checked');
+        checkBtn.setAttribute('aria-pressed', 'false');
+      }
+      showToast(t('common.storageFullError'));
+      return;
     }
 
     const refreshTimer = setTimeout(() => {
@@ -943,53 +1008,51 @@ export function renderTodayScreen(
     }, 240);
     pendingRefreshTimers.push(refreshTimer);
 
+    const completedItemId = completedEntry?.itemId || null;
     showToast(t('today.toastCompleted'), {
       actionLabel: t('today.toastUndo'),
       durationMs: 4000,
       onAction: async () => {
         clearTimeout(refreshTimer);
         if (undoEntityFn) await undoEntityFn();
-        await store.put('dayLogs', {
-          ...prevLog,
-          updatedAt: formatLocalISO(new Date()),
-        });
+        if (completedItemId) {
+          await removeCompletedTodayEntry(store, todayKey, completedItemId);
+        }
         onRefresh();
       },
     });
   }
 
-  // Helper: Uncomplete completedToday item
+  // Helper: Uncomplete completedToday item (reads latest dayLog atomically, P1-4)
   async function handleUncompleteItem(item) {
     const nowIso = formatLocalISO(new Date());
-    if (item.ref.type === 'task' && item.task) {
-      await store.put('tasks', {
-        ...item.task,
-        status: 'open',
-        doneAt: null,
-        updatedAt: nowIso,
-      });
-    } else if (item.ref.type === 'unit') {
-      const progressId = `${item.ref.packId}:${item.ref.id}`;
-      const savedPrev = item.completedEntry?.prevProgress || null;
-      if (savedPrev) {
-        await store.put('unitProgress', {
-          ...savedPrev,
+    try {
+      if (item.ref.type === 'task' && item.task) {
+        await store.put('tasks', {
+          ...item.task,
+          demo: false,
+          status: 'open',
+          doneAt: null,
           updatedAt: nowIso,
         });
-      } else {
-        await store.remove('unitProgress', progressId);
+      } else if (item.ref.type === 'unit') {
+        const progressId = `${item.ref.packId}:${item.ref.id}`;
+        const savedPrev = item.completedEntry?.prevProgress || null;
+        if (savedPrev) {
+          await store.put('unitProgress', {
+            ...savedPrev,
+            updatedAt: nowIso,
+          });
+        } else {
+          await store.remove('unitProgress', progressId);
+        }
       }
+      await removeCompletedTodayEntry(store, todayKey, item.itemId);
+      showToast(t('today.toastUncompleted'));
+      onRefresh();
+    } catch {
+      showToast(t('common.storageFullError'));
     }
-    const nextCompleted = (dayLog.completedToday || []).filter(
-      (e) => e && e.itemId !== item.itemId
-    );
-    await store.put('dayLogs', {
-      ...dayLog,
-      completedToday: nextCompleted,
-      updatedAt: nowIso,
-    });
-    showToast(t('today.toastUncompleted'));
-    onRefresh();
   }
 
   // Demo banner (when in first-run demo mode)
@@ -1011,13 +1074,33 @@ export function renderTodayScreen(
     });
     banner.append(bText, bBtn);
     container.appendChild(banner);
+  }
 
-    if (!standalone) {
-      const hsHint = document.createElement('p');
-      hsHint.className = 'home-screen-hint t-footnote';
-      hsHint.textContent = t('today.homeScreenHint');
-      container.appendChild(hsHint);
-    }
+  // Persistent iOS Safari "Add to Home Screen" warning (shown regardless of demoMode, 7-day snooze on dismiss, P0-3)
+  if (
+    shouldShowHomeScreenHint({
+      isIOS: isIOSBrowser(),
+      isStandalone: standalone,
+      dismissedAt: meta?.homeScreenHintDismissedAt || null,
+      nowMs: now.getTime(),
+    })
+  ) {
+    const hsBanner = document.createElement('div');
+    hsBanner.className = 'home-screen-banner';
+    hsBanner.setAttribute('role', 'status');
+    const hsHint = document.createElement('p');
+    hsHint.className = 'home-screen-hint t-footnote';
+    hsHint.textContent = t('today.homeScreenHint');
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'home-screen-dismiss-btn pressable';
+    dismissBtn.textContent = t('today.homeScreenDismiss');
+    dismissBtn.addEventListener('click', async () => {
+      await store.putMeta({ homeScreenHintDismissedAt: formatLocalISO(new Date()) });
+      hsBanner.remove();
+    });
+    hsBanner.append(hsHint, dismissBtn);
+    container.appendChild(hsBanner);
   }
 
   // Top Header: Date (Title2) + late-night prev-day note + "+" add task button
@@ -1064,7 +1147,24 @@ export function renderTodayScreen(
   }
   const totalSpan = document.createElement('span');
   totalSpan.className = 'today-subline-total tabular';
-  totalSpan.textContent = t('today.todayTotal', { duration: formatDurationJa(totals.totalMin) });
+  function updateTodayTotalText() {
+    const curActive = store.getActiveSession();
+    const curTotals = computeTodayTotals({
+      sessions: store.snapshot().sessions,
+      todayKey,
+      activeSession: curActive,
+      nowMs: Date.now(),
+    });
+    totalSpan.textContent = curTotals.includesActive
+      ? t('today.todayTotalWithActive', {
+          duration: formatDurationJa(curTotals.totalMinWithActive),
+        })
+      : t('today.todayTotal', { duration: formatDurationJa(curTotals.totalMin) });
+  }
+  updateTodayTotalText();
+  if (activeSession) {
+    activeTotalTimer = setInterval(updateTodayTotalText, 15000);
+  }
 
   if (parts.length > 0) {
     const cdSpan = document.createElement('span');
@@ -1231,19 +1331,25 @@ export function renderTodayScreen(
         addTodoBtn.disabled = true;
         const nowIso = formatLocalISO(new Date());
         const memo = memoInput.value.trim() || null;
-        await store.put('todos', {
-          id: createId('td'),
-          deviceId: meta?.deviceId ?? null,
-          title,
-          memo,
-          done: false,
-          doneAt: null,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        });
-        showToast(t('today.todoToastAdded'));
-        onRefresh();
+        try {
+          await store.put('todos', {
+            id: createId('td'),
+            deviceId: meta?.deviceId ?? null,
+            title,
+            memo,
+            done: false,
+            doneAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          });
+          showToast(t('today.todoToastAdded'));
+          onRefresh();
+        } catch {
+          submittingTodo = false;
+          addTodoBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
       }
 
       titleInput.addEventListener('keydown', (e) => {
@@ -1837,18 +1943,22 @@ export function renderTodayScreen(
 
   const minLineLinks = resolveSessionLinks({ minLine: true, settings, pack });
   const handleToggleMinLine = async () => {
-    const prevLog = { ...dayLog };
-    const nextDone = !dayLog.minLineDone;
-    await store.put('dayLogs', { ...prevLog, minLineDone: nextDone });
-    onRefresh();
-    showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
-      actionLabel: t('today.toastUndo'),
-      durationMs: 4000,
-      onAction: async () => {
-        await store.put('dayLogs', prevLog);
-        onRefresh();
-      },
-    });
+    const prevDone = Boolean(dayLog.minLineDone);
+    const nextDone = !prevDone;
+    try {
+      await setDayLogMinLineDone(store, todayKey, nextDone);
+      onRefresh();
+      showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
+        actionLabel: t('today.toastUndo'),
+        durationMs: 4000,
+        onAction: async () => {
+          await setDayLogMinLineDone(store, todayKey, prevDone);
+          onRefresh();
+        },
+      });
+    } catch {
+      showToast(t('common.storageFullError'));
+    }
   };
   const startMinLineSession = () => {
     onStartSession({
@@ -1965,6 +2075,7 @@ export function renderTodayScreen(
   return {
     destroy() {
       for (const timer of pendingRefreshTimers) clearTimeout(timer);
+      if (activeTotalTimer) clearInterval(activeTotalTimer);
     },
   };
 }

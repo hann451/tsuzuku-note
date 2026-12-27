@@ -29,6 +29,48 @@ let swReloading = false;
 let lastRenderedDayKey = null;
 let lastRenderedCalendarDayKey = null;
 
+function syncThemeColorMeta(theme = 'system') {
+  if (typeof document === 'undefined') return;
+  const prefersDark = Boolean(
+    globalThis.matchMedia?.('(prefers-color-scheme: dark)')?.matches
+  );
+  const effectiveDark = theme === 'dark' || (theme !== 'light' && prefersDark);
+  const color = effectiveDark ? '#0E0E0E' : '#F6F6F3';
+
+  let metas = Array.from(document.querySelectorAll('meta[name="theme-color"]'));
+  if (metas.length === 0) {
+    const m = document.createElement('meta');
+    m.setAttribute('name', 'theme-color');
+    document.head.appendChild(m);
+    metas = [m];
+  }
+  if (theme === 'light' || theme === 'dark') {
+    // Manual override: keep a single unconditional theme-color meta matching the chosen theme
+    const primary = metas[0];
+    primary.removeAttribute('media');
+    primary.setAttribute('content', color);
+    for (let i = 1; i < metas.length; i += 1) {
+      metas[i].remove();
+    }
+  } else {
+    // System theme: restore light/dark media metas and keep active color synced
+    const primary = metas[0];
+    primary.setAttribute('media', '(prefers-color-scheme: light)');
+    primary.setAttribute('content', '#F6F6F3');
+    let darkMeta = metas[1];
+    if (!darkMeta) {
+      darkMeta = document.createElement('meta');
+      darkMeta.setAttribute('name', 'theme-color');
+      primary.after(darkMeta);
+    }
+    darkMeta.setAttribute('media', '(prefers-color-scheme: dark)');
+    darkMeta.setAttribute('content', '#0E0E0E');
+    for (let i = 2; i < metas.length; i += 1) {
+      metas[i].remove();
+    }
+  }
+}
+
 function applyTheme(theme = 'system') {
   const root = document.documentElement;
   if (theme === 'light' || theme === 'dark') {
@@ -36,6 +78,7 @@ function applyTheme(theme = 'system') {
   } else {
     delete root.dataset.theme;
   }
+  syncThemeColorMeta(theme);
 }
 
 function isSwDisabledByQuery() {
@@ -306,8 +349,8 @@ function renderRoute(route) {
         setPlanActiveSegment(seg);
         navigate('/plan');
       },
-      onClearDemo: async () => {
-        const receipt = await clearDemoData(store);
+      onClearDemo: async ({ includeTrialSessions = true } = {}) => {
+        const receipt = await clearDemoData(store, { includeTrialSessions });
         renderCurrentRoute();
         showToast(t('today.toastDemoCleared'), {
           actionLabel: t('today.toastUndo'),
@@ -413,6 +456,7 @@ function checkGlobalStaleSession() {
       }
     },
     onSessionFinished: handleSessionFinished,
+    onSessionDiscarded: handleSessionFinished,
     onSessionUndone: () => renderCurrentRoute(),
   });
 }

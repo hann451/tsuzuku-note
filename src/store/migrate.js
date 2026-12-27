@@ -1,4 +1,4 @@
-import { sanitizeAllowedHref } from '../content/loader.js';
+import { sanitizeAllowedHref, validatePack } from '../content/loader.js';
 
 export const CURRENT_SCHEMA_VERSION = 2;
 
@@ -95,18 +95,45 @@ export function mergeSettings(existing, incoming) {
 }
 
 /**
+ * Filter out active demo-seeded records (demo: true without deletedAt) on import,
+ * while preserving demo tombstones (deletedAt != null) so deletions stay recorded.
+ */
+function stripActiveDemoRecords(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((rec) => {
+    if (!rec || typeof rec !== 'object') return false;
+    if (rec.demo === true && !rec.deletedAt) return false;
+    return true;
+  });
+}
+
+/**
  * Migrate an exported payload or local store snapshot up to CURRENT_SCHEMA_VERSION,
- * stripping disallowed link schemes (only https: and obsidian: are retained).
+ * stripping disallowed link schemes (only https: and obsidian: are retained)
+ * and stripping active demo records while keeping tombstones.
  */
 export function migrateData(payload) {
+  const incomingVersion = payload?.meta?.schemaVersion;
+  if (typeof incomingVersion === 'number' && incomingVersion > CURRENT_SCHEMA_VERSION) {
+    throw new Error(
+      `このバックアップは新しい版（v${incomingVersion}）で作成されたため読み込めません`
+    );
+  }
+
+  let customPack = null;
+  if (payload?.customPack != null) {
+    customPack = validatePack(payload.customPack);
+  }
+
   const result = {
     meta: { ...(payload?.meta || {}), schemaVersion: CURRENT_SCHEMA_VERSION },
-    tasks: Array.isArray(payload?.tasks) ? payload.tasks.map(sanitizeTaskLinks) : [],
-    sessions: Array.isArray(payload?.sessions) ? payload.sessions : [],
-    unitProgress: Array.isArray(payload?.unitProgress) ? payload.unitProgress : [],
-    dayLogs: Array.isArray(payload?.dayLogs) ? payload.dayLogs : [],
-    todos: Array.isArray(payload?.todos) ? payload.todos : [],
+    tasks: stripActiveDemoRecords(payload?.tasks).map(sanitizeTaskLinks),
+    sessions: stripActiveDemoRecords(payload?.sessions),
+    unitProgress: stripActiveDemoRecords(payload?.unitProgress),
+    dayLogs: stripActiveDemoRecords(payload?.dayLogs),
+    todos: stripActiveDemoRecords(payload?.todos),
     settings: sanitizeSettingsLinks(payload?.settings || null),
+    customPack,
   };
 
   return result;

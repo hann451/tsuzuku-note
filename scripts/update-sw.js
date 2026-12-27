@@ -50,11 +50,24 @@ export function collectShellAssets(rootDir) {
 }
 
 /**
- * Compute a deterministic content hash (10 hex chars of SHA-256) from all shell asset files.
+ * Collect bundled content pack JSON files to precache in CONTENT_CACHE on install (P1-10).
  */
-export function computeShellHash(rootDir, assets = collectShellAssets(rootDir)) {
+export function collectContentAssets(rootDir) {
+  return walkFiles(path.join(rootDir, 'content', 'packs'), (f) => f.endsWith('.json'))
+    .map((f) => toRelAssetPath(rootDir, f))
+    .sort();
+}
+
+/**
+ * Compute a deterministic content hash (10 hex chars of SHA-256) from all precached asset files.
+ */
+export function computeShellHash(
+  rootDir,
+  assets = collectShellAssets(rootDir),
+  contentAssets = collectContentAssets(rootDir)
+) {
   const hash = crypto.createHash('sha256');
-  for (const asset of assets) {
+  for (const asset of [...assets, ...contentAssets]) {
     if (asset === './') continue;
     const abs = path.join(rootDir, asset.slice(2));
     hash.update(asset);
@@ -66,34 +79,40 @@ export function computeShellHash(rootDir, assets = collectShellAssets(rootDir)) 
 }
 
 /**
- * Compute expected { cacheName, assets } for sw.js.
+ * Compute expected { cacheName, assets, contentAssets } for sw.js.
  */
 export function computeExpectedSwManifest(rootDir) {
   const assets = collectShellAssets(rootDir);
-  const shortHash = computeShellHash(rootDir, assets);
+  const contentAssets = collectContentAssets(rootDir);
+  const shortHash = computeShellHash(rootDir, assets, contentAssets);
   return {
     cacheName: `shell-${shortHash}`,
     assets,
+    contentAssets,
   };
 }
 
 /**
- * Parse SHELL_CACHE and SHELL_ASSETS from sw.js source text.
+ * Parse SHELL_CACHE, SHELL_ASSETS, and CONTENT_ASSETS from sw.js source text.
  */
 export function parseSwManifest(swSource) {
   const cacheMatch = swSource.match(/const\s+SHELL_CACHE\s*=\s*['"]([^'"]+)['"]\s*;/);
   const assetsMatch = swSource.match(/const\s+SHELL_ASSETS\s*=\s*\[([\s\S]*?)\]\s*;/);
-  const assets = [];
-  if (assetsMatch) {
+  const contentMatch = swSource.match(/const\s+CONTENT_ASSETS\s*=\s*\[([\s\S]*?)\]\s*;/);
+  const parseList = (block) => {
+    const out = [];
+    if (!block) return out;
     const itemRegex = /['"]([^'"]+)['"]/g;
     let m;
-    while ((m = itemRegex.exec(assetsMatch[1])) !== null) {
-      assets.push(m[1]);
+    while ((m = itemRegex.exec(block)) !== null) {
+      out.push(m[1]);
     }
-  }
+    return out;
+  };
   return {
     cacheName: cacheMatch ? cacheMatch[1] : null,
-    assets,
+    assets: parseList(assetsMatch ? assetsMatch[1] : null),
+    contentAssets: parseList(contentMatch ? contentMatch[1] : null),
   };
 }
 
@@ -103,7 +122,7 @@ export function parseSwManifest(swSource) {
 export function updateSwFile(rootDir, { checkOnly = false } = {}) {
   const swPath = path.join(rootDir, 'sw.js');
   const current = fs.readFileSync(swPath, 'utf8');
-  const { cacheName, assets } = computeExpectedSwManifest(rootDir);
+  const { cacheName, assets, contentAssets } = computeExpectedSwManifest(rootDir);
 
   const startIdx = current.indexOf(START_MARKER);
   const endIdx = current.indexOf(END_MARKER);
@@ -112,7 +131,8 @@ export function updateSwFile(rootDir, { checkOnly = false } = {}) {
   }
 
   const assetLines = assets.map((a) => `  '${a}',`).join('\n');
-  const generatedBlock = `${START_MARKER}\nconst SHELL_CACHE = '${cacheName}';\nconst CONTENT_CACHE = 'content-v1';\n\nconst SHELL_ASSETS = [\n${assetLines}\n];\n${END_MARKER}`;
+  const contentLines = contentAssets.map((a) => `  '${a}',`).join('\n');
+  const generatedBlock = `${START_MARKER}\nconst SHELL_CACHE = '${cacheName}';\nconst CONTENT_CACHE = 'content-v1';\n\nconst SHELL_ASSETS = [\n${assetLines}\n];\n\nconst CONTENT_ASSETS = [\n${contentLines}\n];\n${END_MARKER}`;
 
   const next =
     current.slice(0, startIdx) +
@@ -123,7 +143,7 @@ export function updateSwFile(rootDir, { checkOnly = false } = {}) {
   if (!checkOnly && changed) {
     fs.writeFileSync(swPath, next, 'utf8');
   }
-  return { cacheName, assets, changed };
+  return { cacheName, assets, contentAssets, changed };
 }
 
 const isCli =

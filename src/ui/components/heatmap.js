@@ -75,6 +75,15 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
     tooltip.setAttribute('aria-live', 'polite');
 
     const cellButtons = new Map();
+    const cellCoords = new Map();
+    const coordToCell = new Map();
+    const nonFutureKeys = [];
+
+    function setRovingTabIndex(activeKey) {
+      for (const [dk, btn] of cellButtons.entries()) {
+        btn.tabIndex = dk === activeKey ? 0 : -1;
+      }
+    }
 
     function updateTooltip(cell) {
       for (const [dk, btn] of cellButtons.entries()) {
@@ -84,6 +93,7 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
         tooltip.textContent = t('record.heatmapHint');
         return;
       }
+      setRovingTabIndex(cell.dayKey);
       const dateStr = formatDayKeyJa(cell.dayKey);
       const durStr = formatDurationJa(cell.minutes);
       tooltip.textContent = cell.minLineDone
@@ -107,14 +117,46 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
           btn.tabIndex = -1;
         } else {
           if (cell.isToday) btn.classList.add('is-today');
+          if (cell.minLineDone && cell.level === 0) {
+            btn.classList.add('is-minline');
+            btn.dataset.minline = 'true';
+          }
+          btn.tabIndex = -1;
           const dateStr = formatDayKeyJa(cell.dayKey);
           const durStr = formatDurationJa(cell.minutes);
-          btn.setAttribute('aria-label', `${dateStr} ${durStr}`);
+          const aria = cell.minLineDone
+            ? `${dateStr} ${durStr} 最小ライン達成`
+            : `${dateStr} ${durStr}`;
+          btn.setAttribute('aria-label', aria);
           btn.addEventListener('click', () => {
             selectedDayKey = cell.dayKey;
             updateTooltip(cell);
           });
+          btn.addEventListener('keydown', (e) => {
+            let nextRow = row;
+            let nextCol = col;
+            if (e.key === 'ArrowRight') nextCol += 1;
+            else if (e.key === 'ArrowLeft') nextCol -= 1;
+            else if (e.key === 'ArrowDown') nextRow += 1;
+            else if (e.key === 'ArrowUp') nextRow -= 1;
+            else if (e.key === 'Home') nextCol = 0;
+            else if (e.key === 'End') nextCol = weeks - 1;
+            else return;
+            e.preventDefault();
+            const targetCell = coordToCell.get(`${nextCol}:${nextRow}`);
+            if (targetCell && !targetCell.isFuture) {
+              const targetBtn = cellButtons.get(targetCell.dayKey);
+              if (targetBtn) {
+                selectedDayKey = targetCell.dayKey;
+                updateTooltip(targetCell);
+                targetBtn.focus();
+              }
+            }
+          });
           cellButtons.set(cell.dayKey, btn);
+          cellCoords.set(cell.dayKey, { col, row });
+          coordToCell.set(`${col}:${row}`, cell);
+          nonFutureKeys.push(cell.dayKey);
         }
         grid.appendChild(btn);
       }
@@ -127,6 +169,12 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
     const initialCell = selectedDayKey
       ? data.cells.find((c) => c.dayKey === selectedDayKey) || null
       : null;
+    const fallbackTabKey =
+      (initialCell && initialCell.dayKey) ||
+      (cellButtons.has(todayKey) ? todayKey : nonFutureKeys[nonFutureKeys.length - 1] || null);
+    if (fallbackTabKey) {
+      setRovingTabIndex(fallbackTabKey);
+    }
     updateTooltip(initialCell);
   }
 

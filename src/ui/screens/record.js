@@ -226,28 +226,36 @@ export function openManualSessionSheet({ store, pack, settings, sessions, todayK
           chosenDay === todayKey ? new Date() : parseDayKey(chosenDay);
         const startDate = new Date(endDate.getTime() - mins * 60000);
         const nowIso = formatLocalISO(new Date());
+        const isDemoMode = Boolean(store.snapshot().meta?.demoMode);
 
-        await store.put('sessions', {
-          id: createId('s'),
-          trackId,
-          ref: null,
-          startedAt: formatLocalISO(startDate),
-          endedAt: formatLocalISO(endDate),
-          pausedMs: 0,
-          pauses: [],
-          rating: null,
-          nextStep: nextInput.value.trim() || null,
-          position: null,
-          source: 'manual',
-          dayKey: chosenDay,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-          deletedAt: null,
-        });
+        try {
+          await store.put('sessions', {
+            id: createId('s'),
+            trackId,
+            ref: null,
+            startedAt: formatLocalISO(startDate),
+            endedAt: formatLocalISO(endDate),
+            pausedMs: 0,
+            pauses: [],
+            rating: null,
+            nextStep: nextInput.value.trim() || null,
+            position: null,
+            source: 'manual',
+            dayKey: chosenDay,
+            ...(isDemoMode ? { demoTrial: true } : {}),
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          });
 
-        close('saved');
-        showToast(t('record.toastManualSaved', { duration: formatDurationJa(mins) }));
-        if (onSaved) onSaved();
+          close('saved');
+          showToast(t('record.toastManualSaved', { duration: formatDurationJa(mins) }));
+          if (onSaved) onSaved();
+        } catch {
+          saving = false;
+          submitBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
       });
 
       return form;
@@ -377,20 +385,27 @@ function openEditSessionSheet({ session, store, pack, settings, onRefresh }) {
         const startDate = new Date(endDate.getTime() - nextMins * 60000);
         const nowIso = formatLocalISO(new Date());
 
-        await store.put('sessions', {
-          ...session,
-          trackId,
-          startedAt: formatLocalISO(startDate),
-          endedAt: formatLocalISO(endDate),
-          pausedMs: 0,
-          nextStep: nextInput.value.trim() || null,
-          position: posInput.value.trim() || null,
-          updatedAt: nowIso,
-        });
+        try {
+          await store.put('sessions', {
+            ...session,
+            demo: false,
+            trackId,
+            startedAt: formatLocalISO(startDate),
+            endedAt: formatLocalISO(endDate),
+            pausedMs: 0,
+            nextStep: nextInput.value.trim() || null,
+            position: posInput.value.trim() || null,
+            updatedAt: nowIso,
+          });
 
-        close('saved');
-        showToast(t('record.toastSessionUpdated'));
-        onRefresh();
+          close('saved');
+          showToast(t('record.toastSessionUpdated'));
+          onRefresh();
+        } catch {
+          saving = false;
+          saveBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
       });
 
       return form;
@@ -506,14 +521,21 @@ export function renderRecordScreen(
     heroCard.appendChild(weekLine);
   }
 
-  // Streak line: 連続 n日（うち最小ライン m日） · 今月 k日
+  // Streak line: hide "0日（うち最小ライン 0日）" when streak is 0 (P2-2)
   const streakLine = document.createElement('p');
   streakLine.className = 'record-stat-line tabular';
-  streakLine.textContent = t('record.streakSummary', {
-    days: streak.streakDays,
-    minLineDays: streak.minLineDays,
-    monthDays,
-  });
+  if (streak.streakDays === 0) {
+    streakLine.textContent =
+      monthDays > 0
+        ? t('record.streakEmptyWithMonth', { monthDays })
+        : t('record.streakEmpty');
+  } else {
+    streakLine.textContent = t('record.streakSummary', {
+      days: streak.streakDays,
+      minLineDays: streak.minLineDays,
+      monthDays,
+    });
+  }
   heroCard.appendChild(streakLine);
 
   primaryCol.appendChild(heroCard);

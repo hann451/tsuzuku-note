@@ -3,14 +3,24 @@ import assert from 'node:assert/strict';
 import { resolveMapTabLabel } from '../src/content/loader.js';
 import { formatLocalISO, getCalendarDayKey, getDayKey } from '../src/domain/daykey.js';
 import {
+  addCompletedTodayEntry,
+  addDayLogListId,
   ASSIGNMENT_SECTION_LIMIT,
   computeResumeCard,
   computeTodayList,
   computeTodaySections,
+  computeTodayTotals,
   computeUrgentDeadlineOverflow,
   EXAM_SECTION_LIMIT,
+  HOME_SCREEN_HINT_COOLDOWN_MS,
+  removeCompletedTodayEntry,
+  removeDayLogListId,
+  shouldShowHomeScreenHint,
   TODO_VISIBLE_LIMIT,
 } from '../src/domain/today.js';
+import { createLocalAdapter } from '../src/store/adapters/local.js';
+import { createStore } from '../src/store/index.js';
+import { parseRoute } from '../src/router.js';
 
 const samplePack = {
   packId: 'sample-exam',
@@ -508,4 +518,114 @@ test('Brief 7 / Swarm: late-night 01:00 separates calendar-day deadlines from 04
   // Study-day review queue follows studyDayKey (12/26): u-2 due 12/26 is dueToday
   assert.equal(sections.exam.items[0].ref.id, 'u-2');
   assert.equal(sections.exam.items[0].badge, 'dueToday');
+});
+
+test('P1-4 (Audit): rapid completions + targeted Undo only reverts own item and preserves sibling completion', async () => {
+  const map = new Map();
+  const store = createStore(
+    createLocalAdapter({
+      storage: {
+        getItem: (k) => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+        removeItem: (k) => map.delete(k),
+      },
+    })
+  );
+  await store.init();
+  const dayKey = '2026-12-27';
+
+  await addCompletedTodayEntry(store, dayKey, {
+    itemId: 'task:t_1',
+    ref: { type: 'task', id: 't_1' },
+    title: '課題1',
+  });
+  await addCompletedTodayEntry(store, dayKey, {
+    itemId: 'task:t_2',
+    ref: { type: 'task', id: 't_2' },
+    title: '課題2',
+  });
+  await addDayLogListId(store, dayKey, 'deferred', 't_3');
+
+  // Undo ONLY task:t_1 -> task:t_2 and deferred t_3 MUST remain intact
+  await removeCompletedTodayEntry(store, dayKey, 'task:t_1');
+  const log = await store.get('dayLogs', dayKey);
+  assert.deepEqual(log.completedToday.map((e) => e.itemId), ['task:t_2']);
+  assert.deepEqual(log.deferred, ['t_3']);
+
+  // Undo deferred t_3 -> task:t_2 MUST remain intact
+  await removeDayLogListId(store, dayKey, 'deferred', 't_3');
+  const log2 = await store.get('dayLogs', dayKey);
+  assert.deepEqual(log2.completedToday.map((e) => e.itemId), ['task:t_2']);
+  assert.deepEqual(log2.deferred, []);
+});
+
+test('P0-3 (Audit): shouldShowHomeScreenHint stays visible on iOS Safari tab and reappears 7 days after dismiss', () => {
+  const t0 = Date.parse('2026-12-27T10:00:00+09:00');
+  assert.equal(shouldShowHomeScreenHint({ isIOS: true, isStandalone: false, dismissedAt: null, nowMs: t0 }), true);
+  assert.equal(shouldShowHomeScreenHint({ isIOS: true, isStandalone: true, dismissedAt: null, nowMs: t0 }), false);
+  assert.equal(shouldShowHomeScreenHint({ isIOS: false, isStandalone: false, dismissedAt: null, nowMs: t0 }), false);
+
+  const dismissedIso = '2026-12-27T10:00:00+09:00';
+  assert.equal(
+    shouldShowHomeScreenHint({
+      isIOS: true,
+      isStandalone: false,
+      dismissedAt: dismissedIso,
+      nowMs: t0 + HOME_SCREEN_HINT_COOLDOWN_MS - 1000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowHomeScreenHint({
+      isIOS: true,
+      isStandalone: false,
+      dismissedAt: dismissedIso,
+      nowMs: t0 + HOME_SCREEN_HINT_COOLDOWN_MS,
+    }),
+    true
+  );
+});
+
+test('P1-12 & P2-10 (Audit): computeTodayTotals sums seconds before flooring and includes activeSession', () => {
+  const dayKey = '2026-12-27';
+  const sessions = [
+    // 1 min 40 sec
+    {
+      id: 's1',
+      trackId: 'exam',
+      dayKey,
+      startedAt: '2026-12-27T10:00:00+09:00',
+      endedAt: '2026-12-27T10:01:40+09:00',
+      pausedMs: 0,
+      deletedAt: null,
+    },
+    // 1 min 40 sec -> sum is 3m 20s -> 3 min (not 1+1=2)
+    {
+      id: 's2',
+      trackId: 'exam',
+      dayKey,
+      startedAt: '2026-12-27T11:00:00+09:00',
+      endedAt: '2026-12-27T11:01:40+09:00',
+      pausedMs: 0,
+      deletedAt: null,
+    },
+  ];
+  const nowMs = Date.parse('2026-12-27T12:02:50+09:00');
+  const activeSession = {
+    id: 's_act',
+    trackId: 'exam',
+    startedAtMs: Date.parse('2026-12-27T12:00:00+09:00'),
+    pausedMs: 0,
+    pausedAtMs: null,
+  };
+  const totals = computeTodayTotals({ sessions, todayKey: dayKey, activeSession, nowMs });
+  assert.equal(totals.totalMin, 3);
+  assert.equal(totals.includesActive, true);
+  // 200s + 170s = 370s -> 6 min
+  assert.equal(totals.totalMinWithActive, 6);
+});
+
+test('P1-14 (Audit): /dev/kit route is hidden unless ?dev=1', () => {
+  assert.equal(parseRoute('#/dev/kit', { devMode: false }), '/today');
+  assert.equal(parseRoute('#/dev/kit', { devMode: true }), '/dev/kit');
 });

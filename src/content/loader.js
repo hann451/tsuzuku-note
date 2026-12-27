@@ -221,10 +221,12 @@ export function resolveSessionLinks({
     for (const link of unit.links) {
       const href = resolveLinkHref(link.href, effectiveLinks);
       if (!href) continue;
-      let label = link.label;
-      if (link.type === 'quiz') label = t('session.linkQuiz');
-      else if (link.type === 'guide') label = t('session.linkGuide');
-      else if (link.type === 'video') label = t('session.linkVideo');
+      let label = typeof link.label === 'string' && link.label.trim() ? link.label.trim() : '';
+      if (!label) {
+        if (link.type === 'quiz') label = t('session.linkQuiz');
+        else if (link.type === 'guide') label = t('session.linkGuide');
+        else if (link.type === 'video') label = t('session.linkVideo');
+      }
       result.push({ type: link.type, label, href, external: true });
     }
   }

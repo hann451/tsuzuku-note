@@ -9,12 +9,15 @@ import {
   importBackupText,
   prepareExportPackage,
   runPreparedExport,
+  summarizePayloadCounts,
+  validateExportPayload,
 } from '../../domain/export.js';
 import {
   countUnexportedSessions,
   UNEXPORTED_SESSION_WARN_THRESHOLD,
 } from '../../domain/streak.js';
 import { t } from '../../i18n/ja.js';
+import { isDevMode } from '../../router.js';
 import { createIcon } from '../icon.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
@@ -423,6 +426,24 @@ export function renderSettingsScreen(
     });
     card.appendChild(createSettingRow(t('settings.autoClock'), switchBtn));
 
+    // Switch for keepScreenAwake during normal session (P2-5)
+    const keepAwakeOn = Boolean(sess.keepScreenAwake);
+    const awakeSwitchBtn = document.createElement('button');
+    awakeSwitchBtn.type = 'button';
+    awakeSwitchBtn.className = `switch-control pressable${keepAwakeOn ? ' is-on' : ''}`;
+    awakeSwitchBtn.setAttribute('role', 'switch');
+    awakeSwitchBtn.setAttribute('aria-checked', keepAwakeOn ? 'true' : 'false');
+    awakeSwitchBtn.setAttribute('aria-label', t('settings.keepScreenAwake'));
+    const awakeThumb = document.createElement('span');
+    awakeThumb.className = 'switch-thumb';
+    awakeSwitchBtn.appendChild(awakeThumb);
+    awakeSwitchBtn.addEventListener('click', async () => {
+      const latestSess = store.snapshot().settings?.session || {};
+      const next = !Boolean(latestSess.keepScreenAwake);
+      await patchNestedSetting('session', { keepScreenAwake: next }, { refresh: true });
+    });
+    card.appendChild(createSettingRow(t('settings.keepScreenAwake'), awakeSwitchBtn));
+
     // dayStartHour select (0:00..6:00)
     const hourSelect = document.createElement('select');
     hourSelect.id = 'set-day-start';
@@ -447,7 +468,6 @@ export function renderSettingsScreen(
   {
     const { sec, card } = createGroup(t('settings.groupData'));
 
-    // Pre-generate export File object ahead of user tap so iOS Safari can invoke navigator.share synchronously (Item 4)
     let preparedExport = prepareExportPackage(store);
     const unsubscribeExportPrep = store.subscribe(() => {
       preparedExport = prepareExportPackage(store);
@@ -458,12 +478,10 @@ export function renderSettingsScreen(
       const pkg = preparedExport;
       runPreparedExport(store, pkg).then((res) => {
         if (res.method === 'cancelled') {
-          // AbortError (user dismissed share sheet): do not display error
           return;
         }
         if (res.method === 'clipboard') {
           showToast(t('settings.toastExportCopied'));
-          onRefresh();
           return;
         }
         if (res.method === 'share' || res.method === 'download') {
@@ -472,6 +490,270 @@ export function renderSettingsScreen(
           return;
         }
         showToast(t('settings.toastExportFailed'));
+      });
+    }
+
+    async function syncAfterStoreReplacement() {
+      const latestSnap = store.snapshot();
+      if (onThemeChanged) onThemeChanged(latestSnap.settings?.theme || 'system');
+      if (onPackChanged) {
+        await onPackChanged(store.getCustomPack());
+      } else {
+        onRefresh();
+      }
+    }
+
+    async function runUndoPreImportBackup() {
+      try {
+        const restored = await store.restorePreImportBackup();
+        if (!restored) return;
+        showToast(t('settings.toastImportUndone'));
+        await syncAfterStoreReplacement();
+      } catch (err) {
+        showToast(
+          t('common.actionFailed', {
+            message: err?.message || t('common.unknownError'),
+          })
+        );
+      }
+    }
+
+    function buildComparisonSummary(incomingSummary, currentSummary) {
+      const grid = document.createElement('div');
+      grid.className = 'import-summary-grid';
+
+      const fileBox = document.createElement('div');
+      fileBox.className = 'import-summary-box';
+      const fileTitle = document.createElement('div');
+      fileTitle.className = 'import-summary-title';
+      fileTitle.textContent = t('settings.importSummaryFile');
+      const fileDate = document.createElement('p');
+      fileDate.className = 'import-summary-line tabular';
+      fileDate.textContent = t('settings.importSummaryExportedAt', {
+        date: incomingSummary.exportedAt
+          ? formatExportTimestamp(incomingSummary.exportedAt, settings.dayStartHour ?? 4)
+          : t('settings.importSummaryUnknownDate'),
+      });
+      const fileCounts = document.createElement('p');
+      fileCounts.className = 'import-summary-line tabular';
+      fileCounts.textContent =
+        t('settings.importSummaryCounts', incomingSummary) +
+        (incomingSummary.hasCustomPack ? ` · ${t('settings.importSummaryCustomPack')}` : '');
+      fileBox.append(fileTitle, fileDate, fileCounts);
+
+      const curBox = document.createElement('div');
+      curBox.className = 'import-summary-box';
+      const curTitle = document.createElement('div');
+      curTitle.className = 'import-summary-title';
+      curTitle.textContent = t('settings.importSummaryCurrent');
+      const curCounts = document.createElement('p');
+      curCounts.className = 'import-summary-line tabular';
+      curCounts.textContent =
+        t('settings.importSummaryCounts', currentSummary) +
+        (currentSummary.hasCustomPack ? ` · ${t('settings.importSummaryCustomPack')}` : '');
+      curBox.append(curTitle, curCounts);
+
+      grid.append(fileBox, curBox);
+      return grid;
+    }
+
+    function openImportFlow(rawText) {
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+        validateExportPayload(parsed);
+      } catch (err) {
+        showToast(t('settings.toastImportError', { message: err?.message || 'JSON' }));
+        return;
+      }
+
+      const incomingSummary = summarizePayloadCounts(parsed);
+      const currentSummary = summarizePayloadCounts(store.snapshot());
+      const hasActiveSession = Boolean(store.getActiveSession());
+
+      async function executeImport(mode, closeSheetFn) {
+        try {
+          const report = await importBackupText(store, rawText, mode);
+          let added = 0;
+          let updated = 0;
+          for (const stats of Object.values(report.collections || {})) {
+            added += stats.added || 0;
+            updated += stats.updated || 0;
+          }
+          closeSheetFn('imported');
+          await syncAfterStoreReplacement();
+          showToast(t('settings.toastImported', { added, updated }), {
+            actionLabel: t('today.toastUndo'),
+            durationMs: 6000,
+            onAction: runUndoPreImportBackup,
+          });
+        } catch (err) {
+          closeSheetFn('error');
+          showToast(t('settings.toastImportError', { message: err?.message || 'error' }));
+        }
+      }
+
+      function openReplaceConfirmSheet() {
+        openSheet({
+          title: t('settings.importReplaceConfirmTitle'),
+          content: ({ close: closeConfirm }) => {
+            const col = document.createElement('div');
+            col.className = 'sheet-actions-col';
+            col.style.gap = '12px';
+
+            const desc = document.createElement('p');
+            desc.className = 't-subhead';
+            desc.textContent = t('settings.importReplaceConfirmBody');
+
+            const exportFirstBtn = document.createElement('button');
+            exportFirstBtn.type = 'button';
+            exportFirstBtn.className = 'btn btn-secondary btn-lg pressable';
+            exportFirstBtn.textContent = t('settings.importExportFirstBtn');
+            exportFirstBtn.addEventListener('click', handleExportClick);
+
+            const confirmReplaceBtn = document.createElement('button');
+            confirmReplaceBtn.type = 'button';
+            confirmReplaceBtn.className = 'btn btn-danger btn-lg pressable';
+            confirmReplaceBtn.textContent = t('settings.importReplaceConfirmBtn');
+            confirmReplaceBtn.addEventListener('click', () =>
+              executeImport('replace', closeConfirm)
+            );
+
+            const cancelBtn = document.createElement('button');
+            cancelBtn.type = 'button';
+            cancelBtn.className = 'btn btn-ghost btn-lg pressable';
+            cancelBtn.textContent = t('today.demoClearCancel');
+            cancelBtn.addEventListener('click', () => closeConfirm('cancel'));
+
+            col.append(
+              desc,
+              buildComparisonSummary(incomingSummary, currentSummary),
+              exportFirstBtn,
+              confirmReplaceBtn,
+              cancelBtn
+            );
+            return col;
+          },
+        });
+      }
+
+      openSheet({
+        title: t('settings.importSheetTitle'),
+        content: ({ close }) => {
+          const col = document.createElement('div');
+          col.className = 'sheet-actions-col';
+          col.style.gap = '12px';
+
+          col.appendChild(buildComparisonSummary(incomingSummary, currentSummary));
+
+          const mergeBtn = document.createElement('button');
+          mergeBtn.type = 'button';
+          mergeBtn.className = 'btn btn-primary btn-lg pressable';
+          mergeBtn.textContent = t('settings.importModeMerge');
+          mergeBtn.addEventListener('click', () => executeImport('merge', close));
+
+          const mergeDesc = document.createElement('p');
+          mergeDesc.className = 't-footnote';
+          mergeDesc.textContent = t('settings.importModeMergeDesc');
+
+          const replaceBtn = document.createElement('button');
+          replaceBtn.type = 'button';
+          replaceBtn.className = 'btn btn-secondary btn-lg pressable';
+          replaceBtn.textContent = t('settings.importModeReplace');
+          if (hasActiveSession) {
+            replaceBtn.disabled = true;
+          } else {
+            replaceBtn.addEventListener('click', () => {
+              close('confirm-replace');
+              openReplaceConfirmSheet();
+            });
+          }
+
+          const replaceDesc = document.createElement('p');
+          replaceDesc.className = 't-footnote';
+          replaceDesc.textContent = hasActiveSession
+            ? t('settings.importReplaceDisabledActive')
+            : t('settings.importModeReplaceDesc');
+
+          col.append(mergeBtn, mergeDesc, replaceBtn, replaceDesc);
+          return col;
+        },
+      });
+    }
+
+    function openPasteImportSheet() {
+      openSheet({
+        title: t('settings.importPasteTitle'),
+        content: ({ close }) => {
+          const form = document.createElement('form');
+          form.className = 'sheet-actions-col';
+          form.style.gap = '12px';
+          form.noValidate = true;
+
+          const field = document.createElement('div');
+          field.className = 'field';
+          const lbl = document.createElement('label');
+          lbl.className = 'field-label';
+          lbl.htmlFor = 'import-paste-json';
+          lbl.textContent = t('settings.importPasteLabel');
+          const textarea = document.createElement('textarea');
+          textarea.id = 'import-paste-json';
+          textarea.className = 'text-input import-paste-textarea';
+          textarea.placeholder = t('settings.importPastePlaceholder');
+          const errEl = document.createElement('p');
+          errEl.className = 'field-error';
+          errEl.hidden = true;
+          field.append(lbl, textarea, errEl);
+          form.appendChild(field);
+
+          if (globalThis.navigator?.clipboard?.readText) {
+            const clipBtn = document.createElement('button');
+            clipBtn.type = 'button';
+            clipBtn.className = 'btn btn-secondary pressable';
+            clipBtn.textContent = t('settings.importPasteFromClipboard');
+            clipBtn.addEventListener('click', async () => {
+              try {
+                const clip = await navigator.clipboard.readText();
+                if (clip) {
+                  textarea.value = clip;
+                  errEl.hidden = true;
+                }
+              } catch {
+                // Clipboard permission denied — user can paste manually
+              }
+            });
+            form.appendChild(clipBtn);
+          }
+
+          const nextBtn = document.createElement('button');
+          nextBtn.type = 'submit';
+          nextBtn.className = 'btn btn-primary btn-lg pressable';
+          nextBtn.textContent = t('settings.importPasteNext');
+          form.appendChild(nextBtn);
+
+          form.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const raw = textarea.value.trim();
+            if (!raw) {
+              errEl.textContent = t('settings.importPasteEmpty');
+              errEl.hidden = false;
+              textarea.focus();
+              return;
+            }
+            try {
+              const parsed = JSON.parse(raw);
+              validateExportPayload(parsed);
+            } catch (err) {
+              errEl.textContent = err?.message || 'JSON';
+              errEl.hidden = false;
+              return;
+            }
+            close('next');
+            openImportFlow(raw);
+          });
+
+          return form;
+        },
       });
     }
 
@@ -525,71 +807,47 @@ export function renderSettingsScreen(
       importFileInput.click();
     });
 
+    const pasteImportBtn = document.createElement('button');
+    pasteImportBtn.type = 'button';
+    pasteImportBtn.className = 'btn btn-secondary pressable';
+    pasteImportBtn.textContent = t('settings.importPasteBtn');
+    pasteImportBtn.addEventListener('click', openPasteImportSheet);
+
     importFileInput.addEventListener('change', async () => {
       const file = importFileInput.files?.[0];
       if (!file) return;
-      let text = '';
       try {
-        text = await file.text();
-        JSON.parse(text);
+        const text = await file.text();
+        openImportFlow(text);
       } catch (err) {
         showToast(t('settings.toastImportError', { message: err?.message || 'JSON' }));
-        return;
       }
-
-      openSheet({
-        title: t('settings.importSheetTitle'),
-        content: ({ close }) => {
-          const col = document.createElement('div');
-          col.className = 'sheet-actions-col';
-          col.style.gap = '12px';
-
-          async function runImport(mode) {
-            try {
-              const report = await importBackupText(store, text, mode);
-              let added = 0;
-              let updated = 0;
-              for (const stats of Object.values(report.collections || {})) {
-                added += stats.added || 0;
-                updated += stats.updated || 0;
-              }
-              close('imported');
-              showToast(t('settings.toastImported', { added, updated }));
-              onRefresh();
-            } catch (err) {
-              close('error');
-              showToast(t('settings.toastImportError', { message: err?.message || 'error' }));
-            }
-          }
-
-          const mergeBtn = document.createElement('button');
-          mergeBtn.type = 'button';
-          mergeBtn.className = 'btn btn-primary btn-lg pressable';
-          mergeBtn.textContent = t('settings.importModeMerge');
-          mergeBtn.addEventListener('click', () => runImport('merge'));
-
-          const mergeDesc = document.createElement('p');
-          mergeDesc.className = 't-footnote';
-          mergeDesc.textContent = t('settings.importModeMergeDesc');
-
-          const replaceBtn = document.createElement('button');
-          replaceBtn.type = 'button';
-          replaceBtn.className = 'btn btn-secondary btn-lg pressable';
-          replaceBtn.textContent = t('settings.importModeReplace');
-          replaceBtn.addEventListener('click', () => runImport('replace'));
-
-          const replaceDesc = document.createElement('p');
-          replaceDesc.className = 't-footnote';
-          replaceDesc.textContent = t('settings.importModeReplaceDesc');
-
-          col.append(mergeBtn, mergeDesc, replaceBtn, replaceDesc);
-          return col;
-        },
-      });
     });
 
-    dataActions.append(exportBtn, importBtn, importFileInput);
+    dataActions.append(exportBtn, importBtn, pasteImportBtn, importFileInput);
     card.appendChild(dataActions);
+
+    const preImportBackup = store.getPreImportBackup ? store.getPreImportBackup() : null;
+    if (preImportBackup) {
+      const undoWrap = document.createElement('div');
+      undoWrap.className = 'settings-field-row';
+      const undoImportBtn = document.createElement('button');
+      undoImportBtn.type = 'button';
+      undoImportBtn.className = 'btn btn-secondary pressable';
+      undoImportBtn.textContent = t('settings.importUndoBtn');
+      undoImportBtn.addEventListener('click', () => {
+        openAlertDialog({
+          title: t('settings.importUndoTitle'),
+          body: t('settings.importUndoBody', {
+            date: formatExportTimestamp(preImportBackup.savedAt, settings.dayStartHour ?? 4),
+          }),
+          confirmLabel: t('settings.importUndoConfirm'),
+          onConfirm: runUndoPreImportBackup,
+        });
+      });
+      undoWrap.appendChild(undoImportBtn);
+      card.appendChild(undoWrap);
+    }
 
     const lastExpVal = document.createElement('span');
     lastExpVal.className = 't-subhead tabular';
@@ -707,6 +965,7 @@ export function renderSettingsScreen(
   }
 
   // 9. このアプリについて (About)
+  const devMode = isDevMode();
   {
     const { sec, card } = createGroup(t('settings.groupAbout'));
 
@@ -715,20 +974,14 @@ export function renderSettingsScreen(
     verVal.textContent = `${t('app.name')} v${t('app.version')}`;
     card.appendChild(createSettingRow(t('settings.versionLabel'), verVal));
 
-    const srcLink = document.createElement('a');
-    srcLink.className = 'text-link-btn pressable';
-    srcLink.href = './README.md';
-    srcLink.target = '_blank';
-    srcLink.rel = 'noopener noreferrer';
-    srcLink.textContent = t('settings.sourceValue');
-    card.appendChild(createSettingRow(t('settings.sourceLabel'), srcLink));
-
-    const kitBtn = document.createElement('button');
-    kitBtn.type = 'button';
-    kitBtn.className = 'text-link-btn pressable';
-    kitBtn.textContent = t('settings.kitLinkLabel');
-    kitBtn.addEventListener('click', () => onNavigate('/dev/kit'));
-    card.appendChild(createSettingRow(t('kit.title'), kitBtn));
+    if (devMode) {
+      const kitBtn = document.createElement('button');
+      kitBtn.type = 'button';
+      kitBtn.className = 'text-link-btn pressable';
+      kitBtn.textContent = t('settings.kitLinkLabel');
+      kitBtn.addEventListener('click', () => onNavigate('/dev/kit'));
+      card.appendChild(createSettingRow(t('kit.title'), kitBtn));
+    }
 
     page.appendChild(sec);
   }
@@ -745,12 +998,30 @@ export function renderSettingsScreen(
     wipeBtn.textContent = t('settings.wipeBtn');
     wipeBtn.addEventListener('click', () => {
       const phrase = t('settings.wipePhrase');
+      const hasActive = Boolean(store.getActiveSession());
       openAlertDialog({
         title: t('settings.wipeDialogTitle'),
-        body: t('settings.wipeDialogBody', { phrase }),
+        body: hasActive
+          ? t('settings.wipeDialogBodyActive', { phrase })
+          : t('settings.wipeDialogBody', { phrase }),
         confirmLabel: t('settings.wipeConfirmBtn'),
         requirePhrase: phrase,
         inputLabel: t('settings.wipeInputLabel'),
+        extraAction: {
+          label: t('settings.importExportFirstBtn'),
+          onClick: () => {
+            const pkg = prepareExportPackage(store);
+            runPreparedExport(store, pkg).then((res) => {
+              if (res.method === 'cancelled') return;
+              if (res.method === 'clipboard') showToast(t('settings.toastExportCopied'));
+              else if (res.method === 'share' || res.method === 'download') {
+                showToast(t('settings.toastExported'));
+              } else {
+                showToast(t('settings.toastExportFailed'));
+              }
+            });
+          },
+        },
         onConfirm: async () => {
           await store.clearAllData({ keepSettings: false, keepCustomPack: false });
           await store.putMeta({ demoMode: false, demoCleared: true });
@@ -767,20 +1038,22 @@ export function renderSettingsScreen(
     page.appendChild(sec);
   }
 
-  // SW cache version at the very bottom for on-device verification
-  const swVersionEl = document.createElement('p');
-  swVersionEl.className = 'settings-sw-version t-footnote tabular';
-  swVersionEl.textContent = t('settings.swVersionInactive');
-  page.appendChild(swVersionEl);
+  // SW cache version at the very bottom — shown only in ?dev=1 mode (P1-14)
+  if (devMode) {
+    const swVersionEl = document.createElement('p');
+    swVersionEl.className = 'settings-sw-version t-footnote tabular';
+    swVersionEl.textContent = t('settings.swVersionInactive');
+    page.appendChild(swVersionEl);
 
-  let disposed = false;
-  cleanups.push(() => {
-    disposed = true;
-  });
-  fetchSwVersion().then((version) => {
-    if (disposed || !version) return;
-    swVersionEl.textContent = t('settings.swVersion', { version });
-  });
+    let disposed = false;
+    cleanups.push(() => {
+      disposed = true;
+    });
+    fetchSwVersion().then((version) => {
+      if (disposed || !version) return;
+      swVersionEl.textContent = t('settings.swVersion', { version });
+    });
+  }
 
   container.appendChild(page);
   return {
