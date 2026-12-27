@@ -1430,11 +1430,17 @@ body.has-minibar .shell-main {
   padding-left: var(--s-4);
 }
 
+.action-row.is-checked .row-title {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
 .action-link-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   min-height: 44px;
+  max-width: 100%;
   padding: 0 12px;
   border-radius: var(--r-chip);
   border: 1px solid var(--line);
@@ -1444,6 +1450,8 @@ body.has-minibar .shell-main {
   line-height: var(--lh-footnote);
   font-weight: 500;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .section-block + .section-block {
@@ -1750,9 +1758,10 @@ body.has-minibar .shell-main {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--s-3);
-  padding: var(--s-6) 0;
+  gap: var(--s-2);
+  padding: var(--s-4) 0;
   width: 100%;
+  min-width: 0;
 }
 
 .session-elapsed {
@@ -1801,27 +1810,134 @@ body.has-minibar .shell-main {
   font-weight: 600;
 }
 
+.session-context {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 360px;
+  margin-top: var(--s-2);
+  text-align: center;
+}
+
+.session-meta-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.session-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.session-meta-sep {
+  color: var(--ink-3);
+}
+
+.session-context-line {
+  width: 100%;
+  max-width: 100%;
+  font-size: var(--text-subhead);
+  line-height: var(--lh-subhead);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.session-context-position {
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--ink-3);
+}
+
+.session-context-next {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.session-links-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  max-width: 360px;
+  margin-top: var(--s-4);
+}
+
 .session-links {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: var(--s-2);
-  margin-top: var(--s-4);
+  width: 100%;
 }
 
 .session-link-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
   min-height: 44px;
-  padding: 0 14px;
+  max-width: 100%;
+  padding: 0 16px;
   border-radius: var(--r-btn);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   background-color: var(--surface);
   color: var(--ink);
   font-size: var(--text-subhead);
   line-height: var(--lh-subhead);
   font-weight: 500;
+}
+
+.session-links-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  text-align: center;
+}
+
+.session-links-hint {
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--ink-2);
+  max-width: 320px;
+  text-wrap: balance;
+}
+
+.session-links-settings-btn {
+  min-height: 44px;
+}
+
+.session-settings-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-chip);
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.session-settings-link.is-pressed {
+  background-color: var(--surface-press);
 }
 
 .session-controls {

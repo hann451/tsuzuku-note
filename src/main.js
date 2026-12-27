@@ -210,6 +210,7 @@ function renderRoute(route) {
       store,
       pack: loadedPack,
       onMinimize: () => navigate('/today'),
+      onOpenSettings: () => navigate('/settings'),
       onTogglePause: () => toggleActiveSessionPause({ rerender: false }),
       onTouchActivity: touchActiveSessionActivity,
       onSessionFinished: () => {

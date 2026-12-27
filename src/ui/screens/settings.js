@@ -143,6 +143,12 @@ export function renderSettingsScreen(
     if (refresh) onRefresh();
   }
 
+  async function patchNestedSetting(sectionKey, partialObj, opts = {}) {
+    const latest = store.snapshot().settings || {};
+    const merged = { ...(latest[sectionKey] || {}), ...partialObj };
+    await patchSettings({ [sectionKey]: merged }, opts);
+  }
+
   // 1. 試験 (Exam)
   {
     const { sec, card } = createGroup(t('settings.groupExam'));
@@ -155,7 +161,8 @@ export function renderSettingsScreen(
     examNameInput.placeholder = pack?.shortName || pack?.examName || t('settings.examNamePlaceholder');
     examNameInput.value = examTrack?.label || '';
     examNameInput.addEventListener('change', async () => {
-      const tracks = (settings.tracks || []).map((tr) =>
+      const latestTracks = store.snapshot().settings?.tracks || [];
+      const tracks = latestTracks.map((tr) =>
         tr.id === 'exam' ? { ...tr, label: examNameInput.value.trim() } : tr
       );
       await patchSettings({ tracks }, { refresh: true, toast: true });
@@ -190,8 +197,9 @@ export function renderSettingsScreen(
     minLabelInput.placeholder = pack?.defaultMinLine?.label || t('defaults.minLineLabel');
     minLabelInput.value = settings.minLine?.label || '';
     minLabelInput.addEventListener('change', async () => {
-      await patchSettings(
-        { minLine: { ...(settings.minLine || {}), label: minLabelInput.value.trim() || null } },
+      await patchNestedSetting(
+        'minLine',
+        { label: minLabelInput.value.trim() || null },
         { refresh: false, toast: true }
       );
     });
@@ -210,10 +218,7 @@ export function renderSettingsScreen(
     minMinsInput.addEventListener('change', async () => {
       const v = Math.max(1, Math.floor(parseInt(minMinsInput.value, 10) || 5));
       minMinsInput.value = String(v);
-      await patchSettings(
-        { minLine: { ...(settings.minLine || {}), minutes: v } },
-        { refresh: false, toast: true }
-      );
+      await patchNestedSetting('minLine', { minutes: v }, { refresh: false, toast: true });
     });
     card.appendChild(createFieldRow('set-minline-mins', t('settings.minLineMinutes'), minMinsInput));
 
@@ -224,12 +229,19 @@ export function renderSettingsScreen(
     minUrlInput.placeholder = t('settings.minLineUrlPlaceholder');
     minUrlInput.value = settings.minLine?.url || '';
     minUrlInput.addEventListener('change', async () => {
-      const safeUrl = sanitizeAllowedHref(minUrlInput.value);
-      minUrlInput.value = safeUrl || '';
-      await patchSettings(
-        { minLine: { ...(settings.minLine || {}), url: safeUrl } },
-        { refresh: false, toast: true }
-      );
+      const raw = minUrlInput.value.trim();
+      if (!raw) {
+        minUrlInput.value = '';
+        await patchNestedSetting('minLine', { url: null }, { refresh: false, toast: true });
+        return;
+      }
+      const safeUrl = sanitizeAllowedHref(raw);
+      if (!safeUrl) {
+        showToast(t('settings.toastInvalidUrl'));
+        return;
+      }
+      minUrlInput.value = safeUrl;
+      await patchNestedSetting('minLine', { url: safeUrl }, { refresh: false, toast: true });
     });
     card.appendChild(createFieldRow('set-minline-url', t('settings.minLineUrl'), minUrlInput));
 
@@ -258,8 +270,9 @@ export function renderSettingsScreen(
         const val = raw === '' ? null : Math.max(0, Math.floor(parseInt(raw, 10) || 0));
         const normalized = val && val > 0 ? val : null;
         inp.value = normalized != null ? String(normalized) : '';
-        await patchSettings(
-          { weeklyTargetMin: { ...wt, [trId]: normalized } },
+        await patchNestedSetting(
+          'weeklyTargetMin',
+          { [trId]: normalized },
           { refresh: false, toast: true }
         );
       });
@@ -299,13 +312,24 @@ export function renderSettingsScreen(
       inp.placeholder = f.ph;
       inp.value = links[f.key] || '';
       inp.addEventListener('change', async () => {
-        const val =
-          f.type === 'url' ? sanitizeAllowedHref(inp.value) : inp.value.trim() || null;
-        if (f.type === 'url') inp.value = val || '';
-        await patchSettings(
-          { links: { ...links, [f.key]: val } },
-          { refresh: false, toast: true }
-        );
+        const raw = inp.value.trim();
+        if (f.type === 'url') {
+          if (!raw) {
+            inp.value = '';
+            await patchNestedSetting('links', { [f.key]: null }, { refresh: false, toast: true });
+            return;
+          }
+          const safeUrl = sanitizeAllowedHref(raw);
+          if (!safeUrl) {
+            showToast(t('settings.toastInvalidUrl'));
+            return;
+          }
+          inp.value = safeUrl;
+          await patchNestedSetting('links', { [f.key]: safeUrl }, { refresh: false, toast: true });
+          return;
+        }
+        const val = raw || null;
+        await patchNestedSetting('links', { [f.key]: val }, { refresh: false, toast: true });
       });
       card.appendChild(createFieldRow(f.id, f.label, inp));
     }
@@ -329,10 +353,7 @@ export function renderSettingsScreen(
     staleInput.addEventListener('change', async () => {
       const v = Math.max(10, Math.floor(parseInt(staleInput.value, 10) || 120));
       staleInput.value = String(v);
-      await patchSettings(
-        { session: { ...sess, staleMin: v } },
-        { refresh: false, toast: true }
-      );
+      await patchNestedSetting('session', { staleMin: v }, { refresh: false, toast: true });
     });
     card.appendChild(createFieldRow('set-stale-min', t('settings.staleMin'), staleInput));
 
@@ -348,11 +369,9 @@ export function renderSettingsScreen(
     thumb.className = 'switch-thumb';
     switchBtn.appendChild(thumb);
     switchBtn.addEventListener('click', async () => {
-      const next = !(sess.autoClockOnLandscape !== false);
-      await patchSettings(
-        { session: { ...sess, autoClockOnLandscape: next } },
-        { refresh: true }
-      );
+      const latestSess = store.snapshot().settings?.session || {};
+      const next = !(latestSess.autoClockOnLandscape !== false);
+      await patchNestedSetting('session', { autoClockOnLandscape: next }, { refresh: true });
     });
     card.appendChild(createSettingRow(t('settings.autoClock'), switchBtn));
 

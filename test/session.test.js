@@ -4,6 +4,7 @@ import {
   computeActiveElapsedMs,
   detectStaleSession,
   isCompactLandscape,
+  resolveSessionContext,
 } from '../src/domain/session.js';
 
 test('computeActiveElapsedMs: handles running, paused, resumed, and backward clock safely', () => {
@@ -63,4 +64,90 @@ test('P1-6: isCompactLandscape matches iPhone landscape only, never iPad or port
   assert.equal(isCompactLandscape(820, 1180), false); // iPad Air portrait
   assert.equal(isCompactLandscape(1024, 768), false); // iPad landscape
   assert.equal(isCompactLandscape(1280, 800), false); // Desktop landscape
+});
+
+test('Brief 6: resolveSessionContext resolves unit status, estimatedMin, previous nextStep and position', () => {
+  const pack = {
+    packId: 'fe-sample',
+    units: [
+      { id: 'u-1', title: '単元1', estimatedMin: 40 },
+      { id: 'u-2', title: '単元2', estimatedMin: 35 },
+    ],
+  };
+  const sessions = [
+    {
+      id: 's_old',
+      ref: { type: 'unit', id: 'u-1', packId: 'fe-sample' },
+      endedAt: '2026-12-25T20:00:00+09:00',
+      nextStep: '古い次の一手',
+      position: 'p.10',
+      deletedAt: null,
+    },
+    {
+      id: 's_latest',
+      ref: { type: 'unit', id: 'u-1', packId: 'fe-sample' },
+      endedAt: '2026-12-26T22:40:00+09:00',
+      nextStep: '2の補数の練習から',
+      position: 'p.42 / 問12',
+      deletedAt: null,
+    },
+    {
+      id: 's_deleted',
+      ref: { type: 'unit', id: 'u-1', packId: 'fe-sample' },
+      endedAt: '2026-12-27T01:00:00+09:00',
+      nextStep: '削除済み',
+      position: 'p.99',
+      deletedAt: '2026-12-27T01:05:00+09:00',
+    },
+  ];
+  const unitProgress = [
+    { id: 'fe-sample:u-1', packId: 'fe-sample', unitId: 'u-1', status: 'learning', deletedAt: null },
+  ];
+
+  // Unit with progress and prior session
+  const u1Ctx = resolveSessionContext({
+    activeSession: { id: 's_now', ref: { type: 'unit', id: 'u-1', packId: 'fe-sample' } },
+    sessions,
+    unitProgress,
+    pack,
+  });
+  assert.equal(u1Ctx.targetType, 'unit');
+  assert.equal(u1Ctx.unitStatus, 'learning');
+  assert.equal(u1Ctx.estimatedMin, 40);
+  assert.equal(u1Ctx.prevNextStep, '2の補数の練習から');
+  assert.equal(u1Ctx.prevPosition, 'p.42 / 問12');
+
+  // Untouched unit without prior session
+  const u2Ctx = resolveSessionContext({
+    activeSession: { id: 's_now2', ref: { type: 'unit', id: 'u-2', packId: 'fe-sample' } },
+    sessions,
+    unitProgress,
+    pack,
+  });
+  assert.equal(u2Ctx.unitStatus, 'untouched');
+  assert.equal(u2Ctx.estimatedMin, 35);
+  assert.equal(u2Ctx.prevNextStep, null);
+  assert.equal(u2Ctx.prevPosition, null);
+
+  // Task (research) resolves task nextStep, position, and estimate
+  const taskCtx = resolveSessionContext({
+    activeSession: { id: 's_now3', ref: { type: 'task', id: 't_1' } },
+    sessions,
+    tasks: [
+      {
+        id: 't_1',
+        trackId: 'research',
+        title: 'サンプル研究テーマ',
+        estimateMin: 90,
+        nextStep: '先行研究の表3を読む',
+        position: 'Section 3.2',
+        deletedAt: null,
+      },
+    ],
+    pack,
+  });
+  assert.equal(taskCtx.targetType, 'task');
+  assert.equal(taskCtx.estimatedMin, 90);
+  assert.equal(taskCtx.prevNextStep, '先行研究の表3を読む');
+  assert.equal(taskCtx.prevPosition, 'Section 3.2');
 });

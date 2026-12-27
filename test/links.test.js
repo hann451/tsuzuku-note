@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   resolveLinkHref,
+  resolveMinLineHref,
   resolveSessionLinks,
   sanitizeAllowedHref,
   validatePack,
@@ -212,4 +213,98 @@ test('P1-8: resolveSessionLinks, importAll, and normalizeObsidianInput drop disa
   assert.equal(settings.links.quizBase, null);
   assert.equal(settings.links.guideBase, 'https://example.com/guide');
   assert.equal(settings.minLine.url, null);
+});
+
+test('Brief 6 / Finding 4: resolveLinkHref & resolveSessionLinks return both guide and quiz with unit IDs and handle query/hash bases', () => {
+  const unit = {
+    id: 'fe-a-0101',
+    title: '基数変換と数値表現',
+    links: [
+      { type: 'guide', label: '解説書 第1章', href: '{guideBase}#fe-a-0101' },
+      { type: 'quiz', label: 'この単元を出題', href: '{quizBase}?unit=fe-a-0101' },
+    ],
+  };
+
+  // Both guideBase and quizBase configured
+  const both = resolveSessionLinks({
+    unit,
+    settings: {
+      links: {
+        guideBase: 'https://guide.example.com/doc/',
+        quizBase: 'https://quiz.example.com/app/',
+      },
+    },
+  });
+  assert.equal(both.length, 2);
+  assert.deepEqual(
+    both.map((l) => [l.type, l.label, l.href]),
+    [
+      ['guide', '解説書', 'https://guide.example.com/doc#fe-a-0101'],
+      ['quiz', 'クイズ', 'https://quiz.example.com/app?unit=fe-a-0101'],
+    ]
+  );
+
+  // Base URLs that already contain query string or fragment
+  assert.equal(
+    resolveLinkHref('{quizBase}?unit=fe-a-0101', {
+      quizBase: 'https://quiz.example.com/app?mode=a',
+    }),
+    'https://quiz.example.com/app?mode=a&unit=fe-a-0101'
+  );
+  assert.equal(
+    resolveLinkHref('{guideBase}#fe-a-0101', {
+      guideBase: 'https://guide.example.com/doc#top',
+    }),
+    'https://guide.example.com/doc#fe-a-0101'
+  );
+});
+
+test('Brief 6 / Finding 4: resolveMinLineHref & resolveSessionLinks(minLine) prioritize minLine.url -> pack -> quizBase', () => {
+  const pack = {
+    defaultMinLine: { label: '科目A 5問', minutes: 5 },
+  };
+
+  // 1. Neither minLine.url nor quizBase configured -> null / empty
+  assert.equal(resolveMinLineHref({ settings: {}, pack }), null);
+  assert.deepEqual(resolveSessionLinks({ minLine: true, settings: {}, pack }), []);
+
+  // 2. Only quizBase configured -> falls back to quizBase
+  const fallbackSettings = {
+    links: { quizBase: 'https://quiz.example.com/app' },
+    minLine: { label: null, minutes: 5, url: null },
+  };
+  assert.equal(
+    resolveMinLineHref({ settings: fallbackSettings, pack }),
+    'https://quiz.example.com/app'
+  );
+  const fallbackLinks = resolveSessionLinks({ minLine: true, settings: fallbackSettings, pack });
+  assert.equal(fallbackLinks.length, 1);
+  assert.equal(fallbackLinks[0].type, 'minline');
+  assert.equal(fallbackLinks[0].label, '科目A 5問を開く');
+  assert.equal(fallbackLinks[0].href, 'https://quiz.example.com/app');
+
+  // 3. Explicit minLine.url overrides quizBase
+  const explicitSettings = {
+    links: { quizBase: 'https://quiz.example.com/app' },
+    minLine: { label: 'ミニ5問', minutes: 5, url: 'https://quiz.example.com/quick5' },
+  };
+  assert.equal(
+    resolveMinLineHref({ settings: explicitSettings, pack }),
+    'https://quiz.example.com/quick5'
+  );
+  const explicitLinks = resolveSessionLinks({ minLine: true, settings: explicitSettings, pack });
+  assert.equal(explicitLinks[0].label, 'ミニ5問を開く');
+  assert.equal(explicitLinks[0].href, 'https://quiz.example.com/quick5');
+
+  // 4. Disallowed scheme in minLine.url falls through safely
+  assert.equal(
+    resolveMinLineHref({
+      settings: {
+        links: { quizBase: 'https://quiz.example.com/app' },
+        minLine: { url: 'javascript:alert(1)' },
+      },
+      pack,
+    }),
+    'https://quiz.example.com/app'
+  );
 });

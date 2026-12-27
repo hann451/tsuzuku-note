@@ -1,4 +1,9 @@
-import { resolveSessionLinks, resolveTrackLabel, sanitizeAllowedHref } from '../../content/loader.js';
+import {
+  resolveLinkHref,
+  resolveSessionLinks,
+  resolveTrackLabel,
+  sanitizeAllowedHref,
+} from '../../content/loader.js';
 import {
   formatDurationJa,
   formatElapsed,
@@ -10,9 +15,13 @@ import {
   getDurationMinutesFloor,
 } from '../../domain/daykey.js';
 import { applyReviewRating } from '../../domain/review.js';
-import { computeActiveElapsedMs, isCompactLandscape } from '../../domain/session.js';
+import {
+  computeActiveElapsedMs,
+  isCompactLandscape,
+  resolveSessionContext,
+} from '../../domain/session.js';
 import { t } from '../../i18n/ja.js';
-import { createIcon, createTrackShape } from '../icon.js';
+import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
 import { openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
@@ -145,6 +154,14 @@ export function openReflectionSheet({
       nextField.append(nextLabel, nextInput);
       wrap.appendChild(nextField);
 
+      const reflectContext = resolveSessionContext({
+        activeSession,
+        sessions: snap.sessions,
+        tasks: snap.tasks,
+        unitProgress: snap.unitProgress,
+        pack,
+      });
+
       // Position input (optional, prefilled from previous value)
       const posField = document.createElement('div');
       posField.className = 'field';
@@ -157,7 +174,7 @@ export function openReflectionSheet({
       posInput.type = 'text';
       posInput.className = 'text-input';
       posInput.placeholder = t('session.reflectPositionPlaceholder');
-      posInput.value = activeSession.prevPosition || '';
+      posInput.value = activeSession.prevPosition || reflectContext.prevPosition || '';
       posField.append(posLabel, posInput);
       wrap.appendChild(posField);
 
@@ -440,7 +457,16 @@ export function openReflectionSheet({
  */
 export function renderSessionScreen(
   container,
-  { store, pack, onMinimize, onTogglePause, onTouchActivity, onSessionFinished, onSessionUndone = null }
+  {
+    store,
+    pack,
+    onMinimize,
+    onOpenSettings = null,
+    onTogglePause,
+    onTouchActivity,
+    onSessionFinished,
+    onSessionUndone = null,
+  }
 ) {
   const snap = store.snapshot();
   const activeSession = snap.activeSession;
@@ -517,17 +543,98 @@ export function renderSessionScreen(
 
   center.append(elapsedEl, nowEl, statusNote);
 
-  // Resolve configured external links ONLY
-  const unit =
-    activeSession.ref?.type === 'unit'
-      ? pack?.units?.find((u) => u.id === activeSession.ref.id) || null
-      : null;
-  const task =
-    activeSession.ref?.type === 'task'
-      ? snap.tasks.find((tk) => tk && !tk.deletedAt && tk.id === activeSession.ref.id) || null
-      : null;
+  // Resolve session target context (unit status, recommended duration, previous nextStep/position)
+  const sessionCtx = resolveSessionContext({
+    activeSession,
+    sessions: snap.sessions,
+    tasks: snap.tasks,
+    unitProgress: snap.unitProgress,
+    pack,
+  });
 
-  const links = resolveSessionLinks({ unit, task, settings });
+  const contextBlock = document.createElement('div');
+  contextBlock.className = 'session-context';
+
+  // Meta line: unit status (○◐◎● + label) & estimated minutes, or task/minline estimate
+  const metaItems = [];
+  if (sessionCtx.targetType === 'unit' && sessionCtx.unitStatus) {
+    const statusLabel = t(`detail.unitStatus.${sessionCtx.unitStatus}`);
+    const statusChip = document.createElement('span');
+    statusChip.className = 'session-meta-item';
+    statusChip.append(
+      createUnitStatusIcon(sessionCtx.unitStatus, { ariaLabel: statusLabel }),
+      document.createTextNode(statusLabel)
+    );
+    metaItems.push(statusChip);
+  }
+
+  let estMinutes = sessionCtx.estimatedMin;
+  if (sessionCtx.targetType === 'minline') {
+    estMinutes =
+      settings?.minLine?.minutes ??
+      pack?.defaultMinLine?.minutes ??
+      t('defaults.minLineMinutes');
+  }
+  if (estMinutes != null && Number(estMinutes) > 0) {
+    const estEl = document.createElement('span');
+    estEl.className = 'session-meta-item tabular';
+    estEl.textContent = t('session.estimatedMin', { minutes: estMinutes });
+    metaItems.push(estEl);
+  }
+
+  if (metaItems.length > 0) {
+    const metaLine = document.createElement('div');
+    metaLine.className = 'session-meta-line';
+    metaItems.forEach((node, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'session-meta-sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '·';
+        metaLine.appendChild(sep);
+      }
+      metaLine.appendChild(node);
+    });
+    contextBlock.appendChild(metaLine);
+  }
+
+  if (sessionCtx.prevPosition) {
+    const posLine = document.createElement('p');
+    posLine.className = 'session-context-line session-context-position tabular';
+    posLine.textContent = t('session.prevPosition', { text: sessionCtx.prevPosition });
+    contextBlock.appendChild(posLine);
+  }
+
+  if (sessionCtx.prevNextStep) {
+    const nextLine = document.createElement('p');
+    nextLine.className = 'session-context-line session-context-next';
+    nextLine.textContent = t('session.prevNextStep', { text: sessionCtx.prevNextStep });
+    contextBlock.appendChild(nextLine);
+  }
+
+  if (contextBlock.childElementCount > 0) {
+    center.appendChild(contextBlock);
+  }
+
+  // Resolve external links (unit guide/quiz, task Obsidian, min-line quiz/url)
+  const links = resolveSessionLinks({
+    unit: sessionCtx.unit,
+    task: sessionCtx.task,
+    minLine: sessionCtx.targetType === 'minline',
+    settings,
+    pack,
+  });
+
+  const hasUnresolvedUnitLinks = Boolean(
+    sessionCtx.targetType === 'unit' &&
+      sessionCtx.unit &&
+      Array.isArray(sessionCtx.unit.links) &&
+      sessionCtx.unit.links.some((l) => !resolveLinkHref(l.href, settings?.links || {}))
+  );
+
+  const linksArea = document.createElement('div');
+  linksArea.className = 'session-links-area';
+
   if (links.length > 0) {
     const linksWrap = document.createElement('div');
     linksWrap.className = 'session-links';
@@ -549,8 +656,46 @@ export function renderSessionScreen(
       linksWrap.appendChild(a);
     }
     if (linksWrap.childElementCount > 0) {
-      center.appendChild(linksWrap);
+      linksArea.appendChild(linksWrap);
     }
+    if (hasUnresolvedUnitLinks && onOpenSettings) {
+      const partialBtn = document.createElement('button');
+      partialBtn.type = 'button';
+      partialBtn.className = 'session-settings-link pressable';
+      partialBtn.textContent = t('session.linksPartialHint');
+      partialBtn.addEventListener('click', () => {
+        onTouchActivity();
+        onOpenSettings();
+      });
+      linksArea.appendChild(partialBtn);
+    }
+  } else if (sessionCtx.targetType === 'unit' || sessionCtx.targetType === 'minline') {
+    const emptyBox = document.createElement('div');
+    emptyBox.className = 'session-links-empty';
+    const hint = document.createElement('p');
+    hint.className = 'session-links-hint';
+    hint.textContent =
+      sessionCtx.targetType === 'unit'
+        ? t('session.linksUnsetUnitHint')
+        : t('session.linksUnsetMinLineHint');
+    emptyBox.appendChild(hint);
+
+    if (onOpenSettings) {
+      const settingsBtn = document.createElement('button');
+      settingsBtn.type = 'button';
+      settingsBtn.className = 'btn btn-secondary btn-sm pressable session-links-settings-btn';
+      settingsBtn.textContent = t('session.linksOpenSettings');
+      settingsBtn.addEventListener('click', () => {
+        onTouchActivity();
+        onOpenSettings();
+      });
+      emptyBox.appendChild(settingsBtn);
+    }
+    linksArea.appendChild(emptyBox);
+  }
+
+  if (linksArea.childElementCount > 0) {
+    center.appendChild(linksArea);
   }
 
   sessionBody.appendChild(center);

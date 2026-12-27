@@ -114,8 +114,15 @@ export function resolveLinkHref(templateHref, linksSettings = {}) {
       if (typeof value !== 'string' || !value.trim()) {
         return null;
       }
-      const cleanBase = value.trim().replace(/\/+$/, '');
-      href = href.replaceAll(token, cleanBase);
+      const rawBase = value.trim().replace(/\/+$/, '');
+      if (href.includes(`${token}?`) && rawBase.includes('?')) {
+        href = href.replaceAll(`${token}?`, `${rawBase}&`);
+      }
+      if (href.includes(`${token}#`) && rawBase.includes('#')) {
+        const baseNoHash = rawBase.split('#')[0].replace(/\/+$/, '');
+        href = href.replaceAll(`${token}#`, `${baseNoHash}#`);
+      }
+      href = href.replaceAll(token, rawBase);
     }
   }
 
@@ -125,10 +132,31 @@ export function resolveLinkHref(templateHref, linksSettings = {}) {
 }
 
 /**
- * Build resolved external links for a session target (unit or task).
+ * Resolve the minimal-line external link:
+ * 1) settings.minLine.url (supports {quizBase}/{guideBase} templates or https:/obsidian:)
+ * 2) pack.defaultMinLine.url
+ * 3) fallback to settings.links.quizBase
+ */
+export function resolveMinLineHref({ settings = {}, pack = null } = {}) {
+  const linksSettings = settings?.links || {};
+  const fromSettings = resolveLinkHref(settings?.minLine?.url, linksSettings);
+  if (fromSettings) return fromSettings;
+  const fromPack = resolveLinkHref(pack?.defaultMinLine?.url, linksSettings);
+  if (fromPack) return fromPack;
+  return sanitizeAllowedHref(linksSettings.quizBase);
+}
+
+/**
+ * Build resolved external links for a session target (unit, task, or minline).
  * Only returns links that are configured/resolved and pass scheme validation.
  */
-export function resolveSessionLinks({ unit = null, task = null, settings = {} }) {
+export function resolveSessionLinks({
+  unit = null,
+  task = null,
+  minLine = false,
+  settings = {},
+  pack = null,
+}) {
   const result = [];
   const linksSettings = settings?.links || {};
 
@@ -141,6 +169,22 @@ export function resolveSessionLinks({ unit = null, task = null, settings = {} })
       else if (link.type === 'guide') label = t('session.linkGuide');
       else if (link.type === 'video') label = t('session.linkVideo');
       result.push({ type: link.type, label, href, external: true });
+    }
+  }
+
+  if (minLine) {
+    const minHref = resolveMinLineHref({ settings, pack });
+    if (minHref) {
+      const minLabel =
+        settings?.minLine?.label ||
+        pack?.defaultMinLine?.label ||
+        t('defaults.minLineLabel');
+      result.push({
+        type: 'minline',
+        label: t('session.linkMinLine', { label: minLabel }),
+        href: minHref,
+        external: minHref.toLowerCase().startsWith('https:'),
+      });
     }
   }
 

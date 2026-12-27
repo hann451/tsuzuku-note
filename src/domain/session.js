@@ -68,3 +68,111 @@ export function isCompactLandscape(width, height) {
   const h = Number(height) || 0;
   return w > h && Math.min(w, h) <= 599;
 }
+
+function matchesSessionTarget(sessionRef, targetRef) {
+  if (!sessionRef || !targetRef) return false;
+  if (sessionRef.type !== targetRef.type) return false;
+  if (!targetRef.id || sessionRef.id !== targetRef.id) return false;
+  if (targetRef.type === 'unit' && targetRef.packId && sessionRef.packId) {
+    return sessionRef.packId === targetRef.packId;
+  }
+  return true;
+}
+
+/**
+ * Resolve contextual metadata for the currently active session:
+ * - Unit status (untouched/learning/reviewing/mastered) & recommended minutes
+ * - Task estimate
+ * - Previous nextStep and position from task / latest matching session
+ */
+export function resolveSessionContext({
+  activeSession = null,
+  sessions = [],
+  tasks = [],
+  unitProgress = [],
+  pack = null,
+} = {}) {
+  const ref = activeSession?.ref || null;
+  const targetType = ref?.type || null;
+
+  let unit = null;
+  let progress = null;
+  let task = null;
+
+  if (targetType === 'unit' && ref?.id) {
+    unit = pack?.units?.find((u) => u && u.id === ref.id) || null;
+    const packId = ref.packId || pack?.packId || null;
+    const progressId = packId ? `${packId}:${ref.id}` : null;
+    progress =
+      (unitProgress || []).find(
+        (up) =>
+          up &&
+          !up.deletedAt &&
+          ((progressId && up.id === progressId) ||
+            (up.unitId === ref.id && (!packId || up.packId === packId)))
+      ) || null;
+  } else if (targetType === 'task' && ref?.id) {
+    task = (tasks || []).find((tk) => tk && !tk.deletedAt && tk.id === ref.id) || null;
+  }
+
+  let latestNextStep = null;
+  let latestPosition = null;
+  if (ref && (targetType === 'unit' || targetType === 'task')) {
+    const matching = (sessions || [])
+      .filter(
+        (s) =>
+          s &&
+          !s.deletedAt &&
+          s.id !== activeSession?.id &&
+          matchesSessionTarget(s.ref, ref)
+      )
+      .slice()
+      .sort((a, b) => {
+        const ta = new Date(a.endedAt || a.createdAt || 0).getTime();
+        const tb = new Date(b.endedAt || b.createdAt || 0).getTime();
+        return tb - ta;
+      });
+
+    for (const s of matching) {
+      if (!latestNextStep && typeof s.nextStep === 'string' && s.nextStep.trim()) {
+        latestNextStep = s.nextStep.trim();
+      }
+      if (!latestPosition && typeof s.position === 'string' && s.position.trim()) {
+        latestPosition = s.position.trim();
+      }
+      if (latestNextStep && latestPosition) break;
+    }
+  }
+
+  const activePrevPos =
+    typeof activeSession?.prevPosition === 'string' && activeSession.prevPosition.trim()
+      ? activeSession.prevPosition.trim()
+      : null;
+
+  const taskNextStep =
+    typeof task?.nextStep === 'string' && task.nextStep.trim() ? task.nextStep.trim() : null;
+  const taskPosition =
+    typeof task?.position === 'string' && task.position.trim() ? task.position.trim() : null;
+
+  const estimatedMin =
+    targetType === 'unit'
+      ? Number(unit?.estimatedMin) > 0
+        ? Number(unit.estimatedMin)
+        : null
+      : targetType === 'task'
+        ? Number(task?.estimateMin) > 0
+          ? Number(task.estimateMin)
+          : null
+        : null;
+
+  return {
+    targetType,
+    unit,
+    unitProgress: progress,
+    unitStatus: targetType === 'unit' ? progress?.status || 'untouched' : null,
+    task,
+    estimatedMin,
+    prevNextStep: targetType === 'task' ? taskNextStep || latestNextStep : latestNextStep,
+    prevPosition: activePrevPos || taskPosition || latestPosition,
+  };
+}

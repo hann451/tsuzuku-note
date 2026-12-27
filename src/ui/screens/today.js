@@ -1668,37 +1668,85 @@ export function renderTodayScreen(
     t('defaults.minLineMinutes');
   const minTitle = `${minLabel} · ${t('today.minLineMeta', { minutes: minMinutes })}`;
 
+  const minLineLinks = resolveSessionLinks({ minLine: true, settings, pack });
+  const handleToggleMinLine = async () => {
+    const prevLog = { ...dayLog };
+    const nextDone = !dayLog.minLineDone;
+    await store.put('dayLogs', { ...prevLog, minLineDone: nextDone });
+    onRefresh();
+    showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
+      actionLabel: t('today.toastUndo'),
+      durationMs: 4000,
+      onAction: async () => {
+        await store.put('dayLogs', prevLog);
+        onRefresh();
+      },
+    });
+  };
+  const startMinLineSession = () => {
+    onStartSession({
+      trackId: 'exam',
+      ref: { type: 'minline', id: 'minline', title: minLabel },
+      prevPosition: null,
+    });
+  };
+
   const minUl = document.createElement('ul');
   minUl.className = 'row-list';
-  minUl.appendChild(
-    createRow({
-      title: minTitle,
-      trackId: null,
-      checked: Boolean(dayLog.minLineDone),
-      checkAriaLabel: t('today.minLineCheckAria'),
-      onClick: () => {
-        onStartSession({
-          trackId: 'exam',
-          ref: { type: 'minline', id: 'minline', title: minLabel },
-          prevPosition: null,
-        });
-      },
-      onCheck: async () => {
-        const prevLog = { ...dayLog };
-        const nextDone = !dayLog.minLineDone;
-        await store.put('dayLogs', { ...prevLog, minLineDone: nextDone });
-        onRefresh();
-        showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
-          actionLabel: t('today.toastUndo'),
-          durationMs: 4000,
-          onAction: async () => {
-            await store.put('dayLogs', prevLog);
-            onRefresh();
-          },
-        });
-      },
-    })
-  );
+  if (minLineLinks.length > 0) {
+    const li = document.createElement('li');
+    li.className = `action-row${dayLog.minLineDone ? ' is-checked' : ''}`;
+
+    const top = document.createElement('div');
+    top.className = 'action-row-top';
+
+    top.appendChild(
+      createCheckButton({
+        checked: Boolean(dayLog.minLineDone),
+        ariaLabel: t('today.minLineCheckAria'),
+        onClick: handleToggleMinLine,
+      })
+    );
+
+    const bodyBtn = document.createElement('button');
+    bodyBtn.type = 'button';
+    bodyBtn.className = 'action-row-body pressable pressable-surface';
+    const textWrap = document.createElement('span');
+    textWrap.className = 'row-text';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'row-title';
+    titleEl.textContent = minTitle;
+    textWrap.appendChild(titleEl);
+    bodyBtn.appendChild(textWrap);
+    bodyBtn.addEventListener('click', startMinLineSession);
+    top.appendChild(bodyBtn);
+
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
+    startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+    startBtn.addEventListener('click', startMinLineSession);
+    top.appendChild(startBtn);
+
+    li.appendChild(top);
+
+    const linksEl = createLinksRow(minLineLinks);
+    if (linksEl) {
+      li.appendChild(linksEl);
+    }
+    minUl.appendChild(li);
+  } else {
+    minUl.appendChild(
+      createRow({
+        title: minTitle,
+        trackId: null,
+        checked: Boolean(dayLog.minLineDone),
+        checkAriaLabel: t('today.minLineCheckAria'),
+        onClick: startMinLineSession,
+        onCheck: handleToggleMinLine,
+      })
+    );
+  }
   minLineSec.appendChild(minUl);
   bottomGroup.appendChild(minLineSec);
 
