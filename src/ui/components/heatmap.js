@@ -107,7 +107,7 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
         const cell = data.columns[col][row];
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'heatmap-cell';
+        btn.className = cell.isFuture ? 'heatmap-cell' : 'heatmap-cell pressable';
         btn.dataset.level = String(cell.level);
         btn.dataset.dayKey = cell.dayKey;
         if (cell.isFuture) {

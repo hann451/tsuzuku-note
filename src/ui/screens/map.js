@@ -58,25 +58,22 @@ function buildUnitRowElement({
   const main = document.createElement('span');
   main.className = 'row-main';
 
+  // UX §9 B1: 2-line row — 16px status icon at row start, status name at start of subtitle
+  const statusIconWrap = document.createElement('span');
+  statusIconWrap.className = 'unit-status-icon-wrap';
+  statusIconWrap.appendChild(createUnitStatusIcon(status, { ariaLabel: statusLabel }));
+  main.appendChild(statusIconWrap);
+
   const textWrap = document.createElement('span');
   textWrap.className = 'row-text';
-
-  // Status icon + visible status text label (Design 1-5)
-  const statusLine = document.createElement('span');
-  statusLine.className = 'unit-status-inline';
-  statusLine.append(
-    createUnitStatusIcon(status, { ariaLabel: statusLabel }),
-    document.createTextNode(statusLabel)
-  );
-  textWrap.appendChild(statusLine);
 
   const titleEl = document.createElement('span');
   titleEl.className = 'row-title';
   titleEl.textContent = unit.title;
   textWrap.appendChild(titleEl);
 
-  // Subtitle: last studied / next review
-  const subParts = [];
+  // Subtitle: status · last studied · next review
+  const subParts = [statusLabel];
   const lastWhen = formatLastStudied(progress?.lastStudiedAt, todayKey, dayStartHour);
   if (lastWhen) {
     subParts.push(t('map.lastStudied', { when: lastWhen }));
@@ -84,12 +81,13 @@ function buildUnitRowElement({
   if (progress?.review?.dueOn && status !== 'mastered') {
     subParts.push(t('map.nextReview', { date: formatShortDateJa(progress.review.dueOn) }));
   }
-  if (subParts.length > 0) {
-    const subEl = document.createElement('span');
-    subEl.className = 'row-subtitle tabular';
-    subEl.textContent = subParts.join(' · ');
-    textWrap.appendChild(subEl);
-  }
+  const subEl = document.createElement('span');
+  subEl.className = 'row-subtitle tabular';
+  const subTxt = document.createElement('span');
+  subTxt.className = 'row-subtitle-text';
+  subTxt.textContent = subParts.join(' · ');
+  subEl.appendChild(subTxt);
+  textWrap.appendChild(subEl);
 
   main.appendChild(textWrap);
   btn.appendChild(main);
@@ -101,7 +99,7 @@ function buildUnitRowElement({
     const dueOn = progress.review.dueOn;
     if (dueOn < todayKey) {
       const b = document.createElement('span');
-      b.className = 'row-meta-badge';
+      b.className = 'row-meta-badge badge--solid';
       b.textContent = t('today.badgeOverdue');
       meta.appendChild(b);
     } else if (dueOn === todayKey) {
@@ -124,6 +122,22 @@ function buildUnitRowElement({
   return li;
 }
 
+function createStartUnitButton({ unit, pack, onStartSession, closeSheet = null }) {
+  const startBtn = document.createElement('button');
+  startBtn.type = 'button';
+  startBtn.className = 'btn btn-primary btn-lg pressable';
+  startBtn.textContent = t('map.startUnit');
+  startBtn.addEventListener('click', () => {
+    if (closeSheet) closeSheet('start');
+    onStartSession({
+      trackId: 'exam',
+      ref: { type: 'unit', id: unit.id, packId: pack.packId, title: unit.title },
+      prevPosition: null,
+    });
+  });
+  return startBtn;
+}
+
 function createUnitDetailContent({
   unit,
   progress,
@@ -134,6 +148,7 @@ function createUnitDetailContent({
   onStartSession,
   onRefresh,
   closeSheet = null,
+  includeStartButton = true,
 }) {
   const wrap = document.createElement('div');
   wrap.className = 'sheet-actions-col';
@@ -198,36 +213,7 @@ function createUnitDetailContent({
   statusField.append(statusLbl, statusSeg.el);
   wrap.appendChild(statusField);
 
-  // Key-Value info
-  const kv = document.createElement('div');
-  kv.className = 'detail-kv';
-
-  function addKv(label, valueText) {
-    const row = document.createElement('div');
-    row.className = 'detail-kv-row';
-    const l = document.createElement('span');
-    l.className = 'detail-kv-label';
-    l.textContent = label;
-    const v = document.createElement('span');
-    v.className = 'detail-kv-value';
-    v.textContent = valueText;
-    row.append(l, v);
-    kv.appendChild(row);
-  }
-
-  if (unit.field) {
-    addKv(t('detail.fieldLabel'), unit.field);
-  }
-  addKv(
-    t('detail.nextReviewLabel'),
-    progress?.review?.dueOn && currentStatus !== 'mastered'
-      ? formatShortDateJa(progress.review.dueOn)
-      : t('detail.none')
-  );
-  addKv(t('detail.totalTimeLabel'), formatDurationJa(progress?.totalMin || 0));
-  wrap.appendChild(kv);
-
-  // Resolved links ({guideBase} / {quizBase}; settings.links > pack.defaultLinks)
+  // UX §9 B6: Place links ABOVE key-value info
   const linksSettings = settings?.links || {};
   const resolvedLinks = [];
   for (const link of unit.links || []) {
@@ -262,20 +248,45 @@ function createUnitDetailContent({
     wrap.appendChild(linkSec);
   }
 
-  // Primary CTA: Start session for this unit
-  const startBtn = document.createElement('button');
-  startBtn.type = 'button';
-  startBtn.className = 'btn btn-primary btn-lg pressable';
-  startBtn.textContent = t('map.startUnit');
-  startBtn.addEventListener('click', () => {
-    if (closeSheet) closeSheet('start');
-    onStartSession({
-      trackId: 'exam',
-      ref: { type: 'unit', id: unit.id, packId: pack.packId, title: unit.title },
-      prevPosition: null,
-    });
-  });
-  wrap.appendChild(startBtn);
+  // Key-Value info
+  const kv = document.createElement('div');
+  kv.className = 'detail-kv';
+
+  function addKv(label, valueText) {
+    const row = document.createElement('div');
+    row.className = 'detail-kv-row';
+    const l = document.createElement('span');
+    l.className = 'detail-kv-label';
+    l.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'detail-kv-value';
+    v.textContent = valueText;
+    row.append(l, v);
+    kv.appendChild(row);
+  }
+
+  if (unit.field) {
+    addKv(t('detail.fieldLabel'), unit.field);
+  }
+  addKv(
+    t('detail.nextReviewLabel'),
+    progress?.review?.dueOn && currentStatus !== 'mastered'
+      ? formatShortDateJa(progress.review.dueOn)
+      : t('detail.none')
+  );
+  addKv(t('detail.totalTimeLabel'), formatDurationJa(progress?.totalMin || 0));
+  wrap.appendChild(kv);
+
+  if (includeStartButton) {
+    wrap.appendChild(
+      createStartUnitButton({
+        unit,
+        pack,
+        onStartSession,
+        closeSheet,
+      })
+    );
+  }
 
   return wrap;
 }
@@ -330,15 +341,42 @@ export function renderMapScreen(
     (u) => progressByUnit.get(u.id)?.status === 'mastered'
   ).length;
 
-  // Summary 1-line: 定着 n / N単元 · 復習待ち m
-  const summaryEl = document.createElement('p');
-  summaryEl.className = 'map-summary tabular';
-  summaryEl.textContent = t('map.summary', {
-    mastered: masteredCount,
-    total: pack.units.length,
-    due: allReviewQueue.length,
-  });
-  container.appendChild(summaryEl);
+  // UX §9 B3: Summary card — hero mastered count + due count + 4px progress bar
+  const totalUnits = pack.units.length;
+  const pct = totalUnits > 0 ? Math.round((masteredCount / totalUnits) * 100) : 0;
+
+  const summaryCard = document.createElement('div');
+  summaryCard.className = 'card map-summary tabular';
+
+  const summaryTop = document.createElement('div');
+  summaryTop.className = 'map-summary-top';
+
+  const heroWrap = document.createElement('div');
+  heroWrap.className = 'map-summary-hero';
+  const countSpan = document.createElement('span');
+  countSpan.className = 'map-summary-count';
+  countSpan.textContent = String(masteredCount);
+  const totalSpan = document.createElement('span');
+  totalSpan.className = 'map-summary-total';
+  totalSpan.textContent = t('map.summaryTotalSuffix', { total: totalUnits });
+  heroWrap.append(countSpan, totalSpan);
+
+  const dueSpan = document.createElement('span');
+  dueSpan.className = 'map-summary-due';
+  dueSpan.textContent = t('map.summaryDue', { due: allReviewQueue.length });
+
+  summaryTop.append(heroWrap, dueSpan);
+
+  const progressBar = document.createElement('div');
+  progressBar.className = 'map-progress-bar';
+  progressBar.setAttribute('aria-hidden', 'true');
+  const progressFill = document.createElement('div');
+  progressFill.className = 'map-progress-fill';
+  progressFill.style.width = `${pct}%`;
+  progressBar.appendChild(progressFill);
+
+  summaryCard.append(summaryTop, progressBar);
+  container.appendChild(summaryCard);
 
   // Subject segmented control (labels from pack.subjects)
   const subjects = Array.isArray(pack.subjects) && pack.subjects.length > 0
@@ -410,16 +448,24 @@ export function renderMapScreen(
           onStartSession,
           onRefresh,
           closeSheet: close,
+          includeStartButton: false,
+        }),
+      footer: ({ close }) =>
+        createStartUnitButton({
+          unit,
+          pack,
+          onStartSession,
+          closeSheet: close,
         }),
     });
   }
 
-  // Due Review section (shown ONLY when review items are due)
+  // Due Review section (shown ONLY when review items are due; NOT sticky per UX §9 B5)
   if (subjectReviewQueue.length > 0) {
     const revSec = document.createElement('section');
     revSec.className = 'section-block';
     const head = document.createElement('div');
-    head.className = 'section-heading sticky-field-heading';
+    head.className = 'section-heading';
     const h2 = document.createElement('h2');
     h2.className = 'section-title';
     h2.textContent = t('map.reviewDueHeading');
@@ -450,7 +496,8 @@ export function renderMapScreen(
     listPane.appendChild(revSec);
   }
 
-  // Group units by field (sticky field headings, Design 1-5)
+  // Group units by field in collapsible <details> (UX §9 B4 & B5)
+  const dueUnitIds = new Set(subjectReviewQueue.map((rq) => rq.unitId));
   const fieldsMap = new Map();
   for (const unit of subjectUnits) {
     const f = unit.field || pack.examName;
@@ -458,12 +505,22 @@ export function renderMapScreen(
     fieldsMap.get(f).push(unit);
   }
 
-  for (const [fieldName, unitsInField] of fieldsMap.entries()) {
-    const fieldSec = document.createElement('section');
-    fieldSec.className = 'section-block field-section';
+  const fieldEntries = Array.from(fieldsMap.entries());
+  const openFlags = fieldEntries.map(([, unitsInField]) =>
+    unitsInField.some((u) => {
+      if (dueUnitIds.has(u.id)) return true;
+      return progressByUnit.get(u.id)?.status === 'learning';
+    })
+  );
+  const anyFieldOpen = openFlags.some(Boolean);
 
-    const head = document.createElement('div');
-    head.className = 'section-heading sticky-field-heading';
+  fieldEntries.forEach(([fieldName, unitsInField], idx) => {
+    const details = document.createElement('details');
+    details.className = 'collapse-details section-block field-section';
+    details.open = anyFieldOpen ? openFlags[idx] : idx === 0;
+
+    const summary = document.createElement('summary');
+    summary.className = 'collapse-summary field-summary sticky-field-heading pressable';
     const h2 = document.createElement('h2');
     h2.className = 'section-title';
     h2.textContent = fieldName;
@@ -473,8 +530,8 @@ export function renderMapScreen(
     const cnt = document.createElement('span');
     cnt.className = 'section-count';
     cnt.textContent = `${doneInField} / ${unitsInField.length}`;
-    head.append(h2, cnt);
-    fieldSec.appendChild(head);
+    summary.append(h2, cnt);
+    details.appendChild(summary);
 
     const ul = document.createElement('ul');
     ul.className = 'row-list';
@@ -490,9 +547,9 @@ export function renderMapScreen(
         })
       );
     }
-    fieldSec.appendChild(ul);
-    listPane.appendChild(fieldSec);
-  }
+    details.appendChild(ul);
+    listPane.appendChild(details);
+  });
 
   // Right detail pane (iPad >=600px)
   if (selectedUnit) {

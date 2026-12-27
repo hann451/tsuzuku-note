@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatLocalISO } from '../src/domain/daykey.js';
+import { formatLocalISO, getDayKey } from '../src/domain/daykey.js';
 import {
   computeHeatmapData,
   computeMonthlyStudyDays,
@@ -263,4 +263,24 @@ test('computeMonthlyStudyDays: counts distinct active days in current month (>=1
   ];
 
   assert.equal(computeMonthlyStudyDays({ sessions, dayLogs, todayKey }), 3);
+});
+
+test('DK-09: session ended at 01:00 counts as activeToday on the 04:00 study day', () => {
+  const at1am = new Date(2026, 11, 27, 1, 0, 0);
+  const studyDayKey = getDayKey(at1am, 4); // 2026-12-26
+  const start = new Date(at1am.getTime() - 20 * 60000);
+  const sessions = [
+    {
+      id: 's_1am',
+      trackId: 'exam',
+      dayKey: studyDayKey,
+      startedAt: formatLocalISO(start),
+      endedAt: formatLocalISO(at1am),
+      pausedMs: 0,
+      deletedAt: null,
+    },
+  ];
+  const res = computeStreak({ sessions, dayLogs: [], todayKey: studyDayKey });
+  assert.equal(res.activeToday, true);
+  assert.equal(res.streakDays, 1);
 });

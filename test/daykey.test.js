@@ -11,7 +11,9 @@ import {
   getDurationMinutesFloor,
   isBeforeDayStart,
 } from '../src/domain/daykey.js';
-import { getSessionDurationMin } from '../src/domain/today.js';
+import { computeTodaySections, getSessionDurationMin } from '../src/domain/today.js';
+import { prepareExportPackage } from '../src/domain/export.js';
+import { createMemoryStore } from './helpers/memory-storage.js';
 
 test('daykey: 03:59 belongs to previous day and 04:00 starts current day', () => {
   const beforeCutoff = new Date(2026, 11, 26, 3, 59, 59); // 2026-12-26 03:59:59 local
@@ -97,4 +99,46 @@ test('duration floor rule: <1 min displays 1分未満 and records 0 min; >=1 min
     }),
     1
   );
+});
+
+test('DK-04: getDayKey(02:00, null/undefined) vs callers defaulting dayStartHour ?? 4', async () => {
+  const twoAm = new Date(2026, 11, 27, 2, 0, 0);
+  // null coerces to 0 in < comparison -> calendar day
+  assert.equal(getDayKey(twoAm, null), '2026-12-27');
+  // undefined uses default parameter 4 -> previous study day
+  assert.equal(getDayKey(twoAm, undefined), '2026-12-26');
+
+  // prepareExportPackage and computeTodaySections default missing settings.dayStartHour via ?? 4
+  const { store } = createMemoryStore();
+  await store.init();
+  const s = await store.getSettings();
+  delete s.dayStartHour;
+  await store.putSettings(s);
+  const pkg = prepareExportPackage(store, twoAm);
+  assert.equal(pkg.filename, 'tsuzuku-note-backup-2026-12-26.json');
+
+  const sections = computeTodaySections({
+    tasks: [],
+    todos: [
+      {
+        id: 'td_late',
+        title: '深夜完了',
+        done: true,
+        doneAt: new Date(2026, 11, 27, 2, 0, 0).toISOString(),
+        deletedAt: null,
+      },
+    ],
+    unitProgress: [],
+    pack: null,
+    dayLog: null,
+    settings: {},
+    todayKey: '2026-12-26',
+  });
+  assert.deepEqual(sections.todoAndAssignments.completedTodos.map((td) => td.id), ['td_late']);
+});
+
+test('DK-06: DST spring-forward boundary (2026-03-07..09) stays exact in addDays, diffDays, getDayKey', () => {
+  assert.equal(addDays('2026-03-07', 1), '2026-03-08');
+  assert.equal(diffDays('2026-03-07', '2026-03-09'), 2);
+  assert.equal(getDayKey(new Date(2026, 2, 8, 3, 59, 0), 4), '2026-03-07');
 });

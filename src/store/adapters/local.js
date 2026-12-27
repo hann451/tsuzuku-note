@@ -139,9 +139,20 @@ export function createLocalAdapter({ storage = null, navigatorObj = null } = {})
           writeJSON(col, []);
         }
       }
-      if (nav?.storage?.persist) {
+      if (nav?.storage) {
         try {
-          persisted = await nav.storage.persist();
+          if (typeof nav.storage.persisted === 'function') {
+            const already = await nav.storage.persisted();
+            if (already) {
+              persisted = true;
+            } else if (typeof nav.storage.persist === 'function') {
+              persisted = Boolean(await nav.storage.persist());
+            } else {
+              persisted = false;
+            }
+          } else if (typeof nav.storage.persist === 'function') {
+            persisted = Boolean(await nav.storage.persist());
+          }
         } catch {
           persisted = false;
         }

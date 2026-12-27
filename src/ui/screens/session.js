@@ -283,6 +283,18 @@ export function openReflectionSheet({
       wrap.className = 'sheet-actions-col';
       wrap.style.gap = '16px';
 
+      // UX §12 S8: Hero duration + title summary at top of reflection sheet body
+      const summary = document.createElement('div');
+      summary.className = 'reflect-summary';
+      const durEl = document.createElement('div');
+      durEl.className = 'reflect-summary-duration tabular';
+      durEl.textContent = durationLabel;
+      const titleSummaryEl = document.createElement('div');
+      titleSummaryEl.className = 'reflect-summary-title';
+      titleSummaryEl.textContent = title;
+      summary.append(durEl, titleSummaryEl);
+      wrap.appendChild(summary);
+
       // Next step input (17px; no auto-focus on touch devices, P1-8)
       const nextField = document.createElement('div');
       nextField.className = 'field';
@@ -308,7 +320,8 @@ export function openReflectionSheet({
         pack,
       });
 
-      // Position input (optional, prefilled from previous value)
+      // Position input: visible if previous value exists, else collapsed in <details> (UX §12 S9)
+      const initialPos = activeSession.prevPosition || reflectContext.prevPosition || '';
       const posField = document.createElement('div');
       posField.className = 'field';
       const posLabel = document.createElement('label');
@@ -320,9 +333,20 @@ export function openReflectionSheet({
       posInput.type = 'text';
       posInput.className = 'text-input';
       posInput.placeholder = t('session.reflectPositionPlaceholder');
-      posInput.value = activeSession.prevPosition || reflectContext.prevPosition || '';
+      posInput.value = initialPos;
       posField.append(posLabel, posInput);
-      wrap.appendChild(posField);
+
+      if (initialPos) {
+        wrap.appendChild(posField);
+      } else {
+        const posDetails = document.createElement('details');
+        posDetails.className = 'collapse-details';
+        const posSummary = document.createElement('summary');
+        posSummary.className = 'collapse-summary pressable';
+        posSummary.textContent = t('session.reflectPositionToggle');
+        posDetails.append(posSummary, posField);
+        wrap.appendChild(posDetails);
+      }
 
       // Optional completion checkbox
       if (isExam || isTask) {
@@ -422,6 +446,7 @@ export function renderSessionScreen(
   {
     store,
     pack,
+    isEntering = false,
     onMinimize,
     onOpenSettings = null,
     onTogglePause,
@@ -437,7 +462,7 @@ export function renderSessionScreen(
   const settings = snap.settings || {};
 
   const screen = document.createElement('div');
-  screen.className = 'session-screen';
+  screen.className = `session-screen${isEntering ? ' is-entering' : ''}`;
 
   if (!activeSession) {
     const empty = document.createElement('div');
@@ -519,6 +544,21 @@ export function renderSessionScreen(
   const contextBlock = document.createElement('div');
   contextBlock.className = 'session-context';
 
+  // UX §12 S2: Order inside card: ①前回: … -> ②位置: … -> ③status & estimate
+  if (sessionCtx.prevNextStep) {
+    const nextLine = document.createElement('p');
+    nextLine.className = 'session-context-line session-context-next';
+    nextLine.textContent = t('session.prevNextStep', { text: sessionCtx.prevNextStep });
+    contextBlock.appendChild(nextLine);
+  }
+
+  if (sessionCtx.prevPosition) {
+    const posLine = document.createElement('p');
+    posLine.className = 'session-context-line session-context-position tabular';
+    posLine.textContent = t('session.prevPosition', { text: sessionCtx.prevPosition });
+    contextBlock.appendChild(posLine);
+  }
+
   // Meta line: unit status (○◐◎● + label) & estimated minutes, or task/minline estimate
   const metaItems = [];
   if (sessionCtx.targetType === 'unit' && sessionCtx.unitStatus) {
@@ -560,20 +600,6 @@ export function renderSessionScreen(
       metaLine.appendChild(node);
     });
     contextBlock.appendChild(metaLine);
-  }
-
-  if (sessionCtx.prevPosition) {
-    const posLine = document.createElement('p');
-    posLine.className = 'session-context-line session-context-position tabular';
-    posLine.textContent = t('session.prevPosition', { text: sessionCtx.prevPosition });
-    contextBlock.appendChild(posLine);
-  }
-
-  if (sessionCtx.prevNextStep) {
-    const nextLine = document.createElement('p');
-    nextLine.className = 'session-context-line session-context-next';
-    nextLine.textContent = t('session.prevNextStep', { text: sessionCtx.prevNextStep });
-    contextBlock.appendChild(nextLine);
   }
 
   if (contextBlock.childElementCount > 0) {
@@ -623,6 +649,9 @@ export function renderSessionScreen(
       linksWrap.appendChild(a);
     }
     if (linksWrap.childElementCount > 0) {
+      if (linksWrap.childElementCount === 2) {
+        linksWrap.classList.add('session-links--pair');
+      }
       linksArea.appendChild(linksWrap);
     }
     if (hasUnresolvedUnitLinks && onOpenSettings) {
@@ -650,7 +679,7 @@ export function renderSessionScreen(
     if (onOpenSettings) {
       const settingsBtn = document.createElement('button');
       settingsBtn.type = 'button';
-      settingsBtn.className = 'btn btn-secondary btn-sm pressable session-links-settings-btn';
+      settingsBtn.className = 'btn btn-ghost btn-sm pressable session-links-settings-btn';
       settingsBtn.textContent = t('session.linksOpenSettings');
       settingsBtn.addEventListener('click', () => {
         onTouchActivity();
@@ -667,21 +696,26 @@ export function renderSessionScreen(
 
   sessionBody.appendChild(center);
 
-  // 3. Controls: Primary Pause/Resume (56px), Secondary End + Discard (with confirm)
+  // 3. Controls: Primary row [Pause/Resume (2fr) | End (1fr)] + Discard text link (UX §12 S3-S4)
   const controls = document.createElement('div');
   controls.className = 'session-controls';
+
+  const primaryRow = document.createElement('div');
+  primaryRow.className = 'session-primary-row';
 
   const pauseBtn = document.createElement('button');
   pauseBtn.type = 'button';
   pauseBtn.className = 'btn btn-primary btn-lg pressable';
 
-  const secondaryRow = document.createElement('div');
-  secondaryRow.className = 'session-secondary-actions';
-
   const endBtn = document.createElement('button');
   endBtn.type = 'button';
-  endBtn.className = 'session-end-btn pressable';
+  endBtn.className = 'btn btn-secondary btn-lg pressable';
   endBtn.textContent = t('session.end');
+
+  primaryRow.append(pauseBtn, endBtn);
+
+  const secondaryRow = document.createElement('div');
+  secondaryRow.className = 'session-secondary-actions';
 
   const discardBtn = document.createElement('button');
   discardBtn.type = 'button';
@@ -706,6 +740,11 @@ export function renderSessionScreen(
     nowEl.textContent = formatTimeHHMM(new Date(nowMs));
     statusNote.textContent = isPaused ? t('session.pausedLabel') : '';
     pauseBtn.textContent = isPaused ? t('session.resume') : t('session.pause');
+    // UX §12 S4: Swap primary/secondary roles while paused
+    pauseBtn.classList.toggle('btn-primary', !isPaused);
+    pauseBtn.classList.toggle('btn-secondary', isPaused);
+    endBtn.classList.toggle('btn-primary', isPaused);
+    endBtn.classList.toggle('btn-secondary', !isPaused);
   }
 
   pauseBtn.addEventListener('click', async () => {
@@ -794,8 +833,8 @@ export function renderSessionScreen(
     }
   });
 
-  secondaryRow.append(endBtn, discardBtn);
-  controls.append(pauseBtn, secondaryRow, awakeBtn);
+  secondaryRow.append(discardBtn);
+  controls.append(primaryRow, secondaryRow, awakeBtn);
   sessionBody.appendChild(controls);
   screen.appendChild(sessionBody);
   container.appendChild(screen);

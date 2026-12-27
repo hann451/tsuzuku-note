@@ -82,9 +82,10 @@ export function renderClockMode(
   metaWrap.append(elapsedEl, titleEl);
   display.append(timeEl, metaWrap);
 
-  // Wake Lock failure notice slot (shown at most once)
+  // Wake Lock failure notice slot (shown at most once, dimmed after 3s per UX §13 C5)
   const noticeSlot = document.createElement('div');
   noticeSlot.className = 'clock-notice-slot';
+  let noticeDimTimer = null;
 
   function showWakeLockNoticeOnce() {
     if (wakeLockNoticeShown) return;
@@ -102,11 +103,19 @@ export function renderClockMode(
     closeBtn.textContent = t('clock.wakeLockDismiss');
     closeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (noticeDimTimer) {
+        clearTimeout(noticeDimTimer);
+        noticeDimTimer = null;
+      }
       notice.remove();
     });
 
     notice.append(msg, closeBtn);
     noticeSlot.appendChild(notice);
+    noticeDimTimer = setTimeout(() => {
+      noticeDimTimer = null;
+      notice.classList.add('is-dimmed');
+    }, 3000);
   }
 
   // Bottom controls (Pause/Resume + End; fade out after 5s)
@@ -240,6 +249,7 @@ export function renderClockMode(
       clearInterval(tickId);
       clearInterval(shiftId);
       if (hideTimer) clearTimeout(hideTimer);
+      if (noticeDimTimer) clearTimeout(noticeDimTimer);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       releaseWakeLock();
     },

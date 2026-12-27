@@ -38,10 +38,9 @@ function buildAssignmentSubtitle(task, todayKey) {
   if (task.dueOn) {
     const diff = diffDays(todayKey, task.dueOn);
     const shortDate = formatShortDateJa(task.dueOn);
-    if (diff < 0) {
-      parts.push(`${shortDate} ${t('plan.overdueDays', { days: Math.abs(diff) })}`);
-    } else if (diff === 0) {
-      parts.push(`${shortDate} ${t('today.badgeDueToday')}`);
+    // UX §8 P1: When overdue or dueToday, subtitle shows date only; right badge communicates status
+    if (diff <= 0) {
+      parts.push(shortDate);
     } else {
       parts.push(`${shortDate} ${t('today.daysLeft', { days: diff })}`);
     }
@@ -51,6 +50,22 @@ function buildAssignmentSubtitle(task, todayKey) {
     parts.push(t('plan.dailyPace', { minutes: pace }));
   }
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function createStartTaskButton({ task, onStartSession, closeSheet = null }) {
+  const startBtn = document.createElement('button');
+  startBtn.type = 'button';
+  startBtn.className = 'btn btn-primary btn-lg pressable';
+  startBtn.textContent = t('detail.startSession');
+  startBtn.addEventListener('click', () => {
+    if (closeSheet) closeSheet('start');
+    onStartSession({
+      trackId: task.trackId,
+      ref: { type: 'task', id: task.id, title: task.title },
+      prevPosition: task.position || null,
+    });
+  });
+  return startBtn;
 }
 
 function createTaskDetailContent({
@@ -66,7 +81,7 @@ function createTaskDetailContent({
   form.className = 'detail-form';
   form.noValidate = true;
 
-  // Pace hint banner if estimate + dueOn present
+  // ① Pace hint banner if estimate + dueOn present
   const pace = computeDailyPaceMin(task.estimateMin, todayKey, task.dueOn);
   if (pace != null && task.status !== 'done') {
     const paceNote = document.createElement('div');
@@ -75,7 +90,7 @@ function createTaskDetailContent({
     form.appendChild(paceNote);
   }
 
-  // Title
+  // ② Title
   const titleField = document.createElement('div');
   titleField.className = 'field';
   const titleLabel = document.createElement('label');
@@ -93,7 +108,7 @@ function createTaskDetailContent({
   titleField.append(titleLabel, titleInput, titleErr);
   form.appendChild(titleField);
 
-  // Due date + clear button
+  // ③ Due date + clear button
   const dueField = document.createElement('div');
   dueField.className = 'field';
   const dueLabel = document.createElement('label');
@@ -118,7 +133,10 @@ function createTaskDetailContent({
   dueField.append(dueLabel, dueRow);
   form.appendChild(dueField);
 
-  // Estimate minutes
+  // ④ Estimate minutes & Next step in 2-col grid (UX §8 P3)
+  const estNextGrid = document.createElement('div');
+  estNextGrid.className = 'field-grid-2';
+
   const estField = document.createElement('div');
   estField.className = 'field';
   const estLabel = document.createElement('label');
@@ -135,9 +153,7 @@ function createTaskDetailContent({
   estInput.placeholder = t('taskAdd.estimatePlaceholder');
   estInput.value = task.estimateMin != null ? String(task.estimateMin) : '';
   estField.append(estLabel, estInput);
-  form.appendChild(estField);
 
-  // Next step
   const nextField = document.createElement('div');
   nextField.className = 'field';
   const nextLabel = document.createElement('label');
@@ -151,9 +167,21 @@ function createTaskDetailContent({
   nextInput.placeholder = t('taskAdd.nextStepPlaceholder');
   nextInput.value = task.nextStep || '';
   nextField.append(nextLabel, nextInput);
-  form.appendChild(nextField);
 
-  // Obsidian link (vault/file encoded via encodeURIComponent)
+  estNextGrid.append(estField, nextField);
+  form.appendChild(estNextGrid);
+
+  // ⑤ Obsidian link collapsed in <details> (UX §8 P3)
+  const obsDetails = document.createElement('details');
+  obsDetails.className = 'collapse-details';
+  if (task.links?.obsidian) {
+    obsDetails.open = true;
+  }
+  const obsSummary = document.createElement('summary');
+  obsSummary.className = 'collapse-summary pressable';
+  obsSummary.textContent = t('plan.fieldObsidianToggle');
+  obsDetails.appendChild(obsSummary);
+
   const obsField = document.createElement('div');
   obsField.className = 'field';
   const obsLabel = document.createElement('label');
@@ -185,28 +213,13 @@ function createTaskDetailContent({
     );
     obsField.appendChild(openLink);
   }
-  form.appendChild(obsField);
+  obsDetails.appendChild(obsField);
+  form.appendChild(obsDetails);
 
-  // Action buttons
+  // ⑥ Save + Toggle Done row (Save stays btn-secondary; UX §8 P4)
   const actions = document.createElement('div');
   actions.className = 'sheet-actions-col';
   actions.style.gap = '10px';
-
-  if (task.status !== 'done') {
-    const startBtn = document.createElement('button');
-    startBtn.type = 'button';
-    startBtn.className = 'btn btn-primary btn-lg pressable';
-    startBtn.textContent = t('detail.startSession');
-    startBtn.addEventListener('click', () => {
-      if (closeSheet) closeSheet('start');
-      onStartSession({
-        trackId: task.trackId,
-        ref: { type: 'task', id: task.id, title: task.title },
-        prevPosition: task.position || null,
-      });
-    });
-    actions.appendChild(startBtn);
-  }
 
   const saveRow = document.createElement('div');
   saveRow.className = 'detail-btn-row';
@@ -248,15 +261,19 @@ function createTaskDetailContent({
   saveRow.append(saveBtn, toggleDoneBtn);
   actions.appendChild(saveRow);
 
+  // ⑦ Delete button: right-aligned danger text link (UX §8 P5)
+  const delRow = document.createElement('div');
+  delRow.className = 'detail-delete-row';
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
-  delBtn.className = 'btn btn-danger pressable';
-  delBtn.append(createIcon('trash-2', { size: 18 }), document.createTextNode(t('plan.deleteBtn')));
+  delBtn.className = 'text-link-btn text-link-btn--danger pressable';
+  delBtn.textContent = t('plan.deleteBtn');
   delBtn.addEventListener('click', () => {
     openAlertDialog({
       title: t('plan.deleteConfirmTitle'),
       body: t('plan.deleteConfirmBody', { title: task.title }),
       confirmLabel: t('plan.deleteConfirmOk'),
+      tone: 'danger',
       onConfirm: async () => {
         await store.remove('tasks', task.id);
         if (selectedTaskId === task.id) selectedTaskId = null;
@@ -266,7 +283,8 @@ function createTaskDetailContent({
       },
     });
   });
-  actions.appendChild(delBtn);
+  delRow.appendChild(delBtn);
+  actions.appendChild(delRow);
 
   form.appendChild(actions);
 
@@ -404,6 +422,8 @@ export function renderPlanScreen(
   const detailPane = document.createElement('aside');
   detailPane.className = 'split-detail';
 
+  const pendingRefreshTimers = [];
+
   function openTaskDetail(task) {
     selectedTaskId = task.id;
     if (isSplitLayout()) {
@@ -422,6 +442,15 @@ export function renderPlanScreen(
           onRefresh,
           closeSheet: close,
         }),
+      footer:
+        task.status !== 'done'
+          ? ({ close }) =>
+              createStartTaskButton({
+                task,
+                onStartSession,
+                closeSheet: close,
+              })
+          : null,
     });
   }
 
@@ -430,6 +459,7 @@ export function renderPlanScreen(
     let subtitle = null;
     let metaText = null;
     let metaIsBadge = false;
+    let metaBadgeSolid = false;
 
     if (isAssignment) {
       subtitle = buildAssignmentSubtitle(task, todayKey);
@@ -438,6 +468,7 @@ export function renderPlanScreen(
         if (diff < 0) {
           metaText = t('today.badgeOverdue');
           metaIsBadge = true;
+          metaBadgeSolid = true;
         } else if (diff === 0) {
           metaText = t('today.badgeDueToday');
           metaIsBadge = true;
@@ -454,13 +485,22 @@ export function renderPlanScreen(
       trackLabel: t(isAssignment ? 'tracks.assignment' : 'tracks.research'),
       metaText,
       metaIsBadge,
+      metaBadgeSolid,
       checked: task.status === 'done',
       checkAriaLabel: t('today.checkAria', { title: task.title }),
       onClick: () => openTaskDetail(task),
-      onCheck: async () => {
+      onCheck: async ({ rowEl, checkBtn } = {}) => {
         const prev = { ...task };
         const nowIso = formatLocalISO(new Date());
         const nextDone = task.status !== 'done';
+        if (checkBtn) {
+          checkBtn.classList.toggle('is-checked', nextDone);
+          checkBtn.setAttribute('aria-pressed', nextDone ? 'true' : 'false');
+          if (nextDone) checkBtn.classList.add('just-checked');
+        }
+        if (rowEl) {
+          rowEl.classList.toggle('is-completed', nextDone);
+        }
         try {
           await store.put('tasks', {
             ...prev,
@@ -468,16 +508,29 @@ export function renderPlanScreen(
             doneAt: nextDone ? nowIso : null,
             updatedAt: nowIso,
           });
-          onRefresh();
+          const refreshTimer = setTimeout(() => {
+            onRefresh();
+          }, 240);
+          pendingRefreshTimers.push(refreshTimer);
+
           showToast(nextDone ? t('today.toastCompleted') : t('plan.toastReopened'), {
             actionLabel: t('today.toastUndo'),
             durationMs: 4000,
             onAction: async () => {
+              clearTimeout(refreshTimer);
               await store.put('tasks', { ...prev, updatedAt: formatLocalISO(new Date()) });
               onRefresh();
             },
           });
         } catch {
+          if (checkBtn) {
+            checkBtn.classList.toggle('is-checked', task.status === 'done');
+            checkBtn.classList.remove('just-checked');
+            checkBtn.setAttribute('aria-pressed', task.status === 'done' ? 'true' : 'false');
+          }
+          if (rowEl) {
+            rowEl.classList.toggle('is-completed', task.status === 'done');
+          }
           showToast(t('common.storageFullError'));
         }
       },
@@ -595,10 +648,18 @@ export function renderPlanScreen(
             onClick: () => {
               openTodoEditSheet({ todo: td, store, onRefresh });
             },
-            onCheck: async () => {
+            onCheck: async ({ rowEl, checkBtn } = {}) => {
               const prev = { ...td };
               const nowIso = formatLocalISO(new Date());
               const nextDone = !td.done;
+              if (checkBtn) {
+                checkBtn.classList.toggle('is-checked', nextDone);
+                checkBtn.setAttribute('aria-pressed', nextDone ? 'true' : 'false');
+                if (nextDone) checkBtn.classList.add('just-checked');
+              }
+              if (rowEl) {
+                rowEl.classList.toggle('is-completed', nextDone);
+              }
               try {
                 await store.put('todos', {
                   ...prev,
@@ -606,16 +667,29 @@ export function renderPlanScreen(
                   doneAt: nextDone ? nowIso : null,
                   updatedAt: nowIso,
                 });
-                onRefresh();
+                const refreshTimer = setTimeout(() => {
+                  onRefresh();
+                }, 240);
+                pendingRefreshTimers.push(refreshTimer);
+
                 showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
                   actionLabel: t('today.toastUndo'),
                   durationMs: 4000,
                   onAction: async () => {
+                    clearTimeout(refreshTimer);
                     await store.put('todos', { ...prev, updatedAt: formatLocalISO(new Date()) });
                     onRefresh();
                   },
                 });
               } catch {
+                if (checkBtn) {
+                  checkBtn.classList.toggle('is-checked', Boolean(td.done));
+                  checkBtn.classList.remove('just-checked');
+                  checkBtn.setAttribute('aria-pressed', td.done ? 'true' : 'false');
+                }
+                if (rowEl) {
+                  rowEl.classList.toggle('is-completed', Boolean(td.done));
+                }
                 showToast(t('common.storageFullError'));
               }
             },
@@ -667,6 +741,16 @@ export function renderPlanScreen(
     dHead.appendChild(dTitle);
     card.appendChild(dHead);
 
+    // UX §8 P4: In split layout, put Start CTA at the top of the detail card
+    if (selectedTask.status !== 'done') {
+      card.appendChild(
+        createStartTaskButton({
+          task: selectedTask,
+          onStartSession,
+        })
+      );
+    }
+
     card.appendChild(
       createTaskDetailContent({
         task: selectedTask,
@@ -697,6 +781,7 @@ export function renderPlanScreen(
 
   return {
     destroy() {
+      for (const timer of pendingRefreshTimers) clearTimeout(timer);
       mq?.removeEventListener?.('change', onMqChange);
     },
   };

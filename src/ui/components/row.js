@@ -12,6 +12,7 @@ export function createRow({
   trackLabel = null,
   metaText = null,
   metaIsBadge = false,
+  metaBadgeSolid = false,
   showCheck = true,
   checked = false,
   checkAriaLabel = '',
@@ -83,7 +84,11 @@ export function createRow({
     meta.className = 'row-meta';
     if (metaText) {
       const mText = document.createElement('span');
-      if (metaIsBadge) mText.className = 'row-meta-badge';
+      if (metaIsBadge) {
+        mText.className = metaBadgeSolid
+          ? 'row-meta-badge badge--solid'
+          : 'row-meta-badge';
+      }
       mText.textContent = metaText;
       meta.appendChild(mText);
     }

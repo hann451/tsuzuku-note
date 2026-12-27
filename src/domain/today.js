@@ -675,11 +675,13 @@ export function computeTodaySections({
   }
 
   // Section 1a: Todos (open newest-first; 6th+ in overflowTodos; done today dimmed at bottom)
+  // Respect dayLog.hidden / dayLog.deferred so carryover-deferred todos move back to Plan for today
   const openTodos = [];
   const completedTodos = [];
   for (const td of todos || []) {
     if (!td || td.deletedAt) continue;
     if (!td.done) {
+      if (hiddenOrDeferred.has(td.id) || hiddenOrDeferred.has(`todo:${td.id}`)) continue;
       openTodos.push(td);
     } else if (td.doneAt) {
       const parsed = new Date(td.doneAt);
@@ -913,4 +915,92 @@ export function computeUpcomingDeadlines({
       task: tk,
       diff: diffDays(effectiveDeadlineKey, tk.dueOn),
     }));
+}
+
+/**
+ * Compute incomplete Todos and overdue Assignments left over from before today (Swarm guard #2).
+ * Returns empty when the user has already handled carryover today (carryoverAction set on dayLog).
+ */
+export function computeCarryoverItems({
+  tasks = [],
+  todos = [],
+  dayLog = null,
+  todayKey,
+  deadlineDayKey = todayKey,
+  dayStartHour = 4,
+} = {}) {
+  if (!todayKey || dayLog?.carryoverAction) {
+    return { todos: [], assignments: [], total: 0 };
+  }
+  const effectiveHour = dayStartHour ?? 4;
+  const effectiveDeadlineKey = deadlineDayKey || todayKey;
+  const excluded = new Set([...(dayLog?.hidden || []), ...(dayLog?.deferred || [])]);
+
+  const carryoverTodos = [];
+  for (const td of todos || []) {
+    if (!td || td.deletedAt || td.done) continue;
+    if (excluded.has(td.id) || excluded.has(`todo:${td.id}`)) continue;
+    if (!td.createdAt) continue;
+    const createdDate = new Date(td.createdAt);
+    if (Number.isNaN(createdDate.getTime())) continue;
+    const createdDayKey = getDayKey(createdDate, effectiveHour);
+    if (createdDayKey < todayKey) {
+      carryoverTodos.push(td);
+    }
+  }
+
+  const carryoverAssignments = [];
+  for (const tk of tasks || []) {
+    if (!tk || tk.deletedAt || tk.status === 'done') continue;
+    if (tk.trackId !== 'assignment' || !tk.dueOn) continue;
+    if (excluded.has(tk.id) || excluded.has(`task:${tk.id}`)) continue;
+    if (tk.dueOn < effectiveDeadlineKey) {
+      carryoverAssignments.push(tk);
+    }
+  }
+
+  return {
+    todos: carryoverTodos,
+    assignments: carryoverAssignments,
+    total: carryoverTodos.length + carryoverAssignments.length,
+  };
+}
+
+/**
+ * Carry yesterday's incomplete items into today (acknowledges carryover bar without guilt).
+ */
+export function carryOverItemsToToday(store, dayKey) {
+  return mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    carryoverAction: 'carry',
+  }));
+}
+
+/**
+ * Defer yesterday's incomplete items back to Plan for today (clears Today without deleting anything).
+ * Returns the hidden IDs added so targeted Undo can cleanly restore them.
+ */
+export async function deferCarryoverItemsToPlan(store, dayKey, carryover) {
+  const hiddenIds = [
+    ...(carryover?.todos || []).map((td) => `todo:${td.id}`),
+    ...(carryover?.assignments || []).map((tk) => tk.id),
+  ];
+  await mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    carryoverAction: 'defer',
+    hidden: Array.from(new Set([...(log.hidden || []), ...hiddenIds])),
+  }));
+  return hiddenIds;
+}
+
+/**
+ * Undo a carryover action (either 'carry' or 'defer') cleanly without clobbering other dayLog fields.
+ */
+export function undoCarryoverAction(store, dayKey, addedHiddenIds = []) {
+  const dropSet = new Set(addedHiddenIds);
+  return mutateDayLog(store, dayKey, (log) => ({
+    ...log,
+    carryoverAction: null,
+    hidden: (log.hidden || []).filter((id) => !dropSet.has(id)),
+  }));
 }

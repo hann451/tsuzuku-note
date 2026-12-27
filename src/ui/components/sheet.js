@@ -136,6 +136,12 @@ export function openSheet({
   }
   panel.appendChild(body);
 
+  function syncHeaderScrolled() {
+    if (!header) return;
+    header.classList.toggle('is-scrolled', body.scrollTop > 0);
+  }
+  body.addEventListener('scroll', syncHeaderScrolled, { passive: true });
+
   let footerEl = null;
   if (footer) {
     footerEl = document.createElement('div');
@@ -281,6 +287,7 @@ export function openSheet({
     panel.removeEventListener('touchmove', onTouchMove);
     panel.removeEventListener('touchend', onTouchEnd);
     panel.removeEventListener('touchcancel', onTouchEnd);
+    body.removeEventListener('scroll', syncHeaderScrolled);
     if (dialog.open) dialog.close();
     dialog.remove();
     if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
@@ -330,6 +337,7 @@ export function openAlertDialog({
   body,
   confirmLabel,
   cancelLabel = t('plan.deleteConfirmCancel'),
+  tone = 'danger',
   requirePhrase = null,
   inputLabel = null,
   extraAction = null,
@@ -398,7 +406,10 @@ export function openAlertDialog({
 
   const confirmBtn = document.createElement('button');
   confirmBtn.type = 'button';
-  confirmBtn.className = 'btn btn-danger pressable';
+  confirmBtn.className =
+    tone === 'default'
+      ? 'btn btn-primary pressable'
+      : 'btn btn-danger btn-danger--solid pressable';
   confirmBtn.textContent = confirmLabel;
   if (requirePhrase) {
     confirmBtn.disabled = true;

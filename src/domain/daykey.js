@@ -206,3 +206,24 @@ export function getUpcomingFriday(todayKey) {
   const offset = day < 5 ? 5 - day : 5 + (7 - day);
   return addDays(todayKey, offset);
 }
+
+/**
+ * Pure visibility rerender predicate (DK-03):
+ * Returns true when study-day or calendar-day changed since last render and route is not '/session'.
+ */
+export function shouldRerenderOnVisible({
+  lastRenderedDayKey,
+  lastRenderedCalendarDayKey,
+  now = new Date(),
+  dayStartHour = 4,
+  currentRoute = null,
+} = {}) {
+  if (currentRoute === '/session') return false;
+  const effectiveHour = dayStartHour ?? 4;
+  const currentDayKey = getDayKey(now, effectiveHour);
+  const currentCalendarDayKey = getCalendarDayKey(now);
+  return Boolean(
+    (lastRenderedDayKey && currentDayKey !== lastRenderedDayKey) ||
+      (lastRenderedCalendarDayKey && currentCalendarDayKey !== lastRenderedCalendarDayKey)
+  );
+}

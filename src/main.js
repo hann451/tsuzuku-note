@@ -1,9 +1,14 @@
 import { loadPack } from './content/loader.js';
-import { formatLocalISO, getCalendarDayKey, getDayKey } from './domain/daykey.js';
+import {
+  formatLocalISO,
+  getCalendarDayKey,
+  getDayKey,
+  shouldRerenderOnVisible,
+} from './domain/daykey.js';
 import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { createId } from './domain/id.js';
 import { detectStaleSession } from './domain/session.js';
-import { isSafeToReload } from './domain/sw.js';
+import { createSwUpdateManager } from './domain/sw.js';
 import { t } from './i18n/ja.js';
 import { createRouter, navigate } from './router.js';
 import { store } from './store/index.js';
@@ -24,8 +29,7 @@ let isCustomPack = false;
 let currentCleanup = null;
 let router = null;
 let swRegistration = null;
-let waitingSw = null;
-let swReloading = false;
+let lastRenderedRoute = null;
 let lastRenderedDayKey = null;
 let lastRenderedCalendarDayKey = null;
 
@@ -89,40 +93,24 @@ function isSwDisabledByQuery() {
   return hashParams.get('nosw') === '1';
 }
 
-function canAutoReloadSw() {
-  return isSafeToReload({
-    currentRoute: router ? router.getCurrent() : null,
-    activeSession: store.getActiveSession(),
-    hasOpenDialog: Boolean(document.querySelector('dialog[open]:not(.is-closing)')),
-  });
-}
+const swUpdateManager = createSwUpdateManager({
+  getCurrentRoute: () => (router ? router.getCurrent() : null),
+  getActiveSession: () => store.getActiveSession(),
+  hasOpenDialog: () => Boolean(document.querySelector('dialog[open]:not(.is-closing)')),
+  onShowBanner: () => renderCurrentRoute(),
+  onReload: () => window.location.reload(),
+});
 
 function tryAutoApplyWaitingSw() {
-  if (!waitingSw) return false;
-  if (!canAutoReloadSw()) return false;
-  const worker = waitingSw;
-  waitingSw = null;
-  worker.postMessage({ type: 'SKIP_WAITING' });
-  return true;
+  return swUpdateManager.tryAutoApply();
 }
 
 function notifySwWaiting(worker) {
-  if (!worker) return;
-  waitingSw = worker;
-  if (tryAutoApplyWaitingSw()) {
-    return;
-  }
-  // Not safe to auto-reload right now; show update banner on all non-session screens
-  if (router && router.getCurrent() !== '/session') {
-    renderCurrentRoute();
-  }
+  swUpdateManager.notifyWaiting(worker);
 }
 
 function applySwUpdate() {
-  if (!waitingSw) return;
-  const worker = waitingSw;
-  waitingSw = null;
-  worker.postMessage({ type: 'SKIP_WAITING' });
+  swUpdateManager.applyManually();
 }
 
 async function checkSwUpdateOnVisible() {
@@ -133,8 +121,8 @@ async function checkSwUpdateOnVisible() {
     } catch {
       // Offline or transient failure: still re-evaluate any already-waiting worker
     }
-    if (swRegistration.waiting && navigator.serviceWorker.controller && !waitingSw) {
-      waitingSw = swRegistration.waiting;
+    if (swRegistration.waiting && navigator.serviceWorker.controller && !swUpdateManager.hasWaiting()) {
+      notifySwWaiting(swRegistration.waiting);
     }
   }
   tryAutoApplyWaitingSw();
@@ -151,10 +139,7 @@ function registerServiceWorker() {
   }
 
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (swReloading) return;
-    if (router && router.getCurrent() === '/session') return;
-    swReloading = true;
-    window.location.reload();
+    swUpdateManager.handleControllerChange();
   });
 
   const doRegister = async () => {
@@ -286,6 +271,9 @@ function renderRoute(route) {
   lastRenderedDayKey = getDayKey(nowForRoute, settings.dayStartHour ?? 4);
   lastRenderedCalendarDayKey = getCalendarDayKey(nowForRoute);
 
+  const isRouteChanged = lastRenderedRoute !== null && lastRenderedRoute !== route;
+  lastRenderedRoute = route;
+
   applyTheme(settings.theme);
 
   // Full-screen Session route (no tab bar, no mini-bar)
@@ -295,6 +283,7 @@ function renderRoute(route) {
     const handle = renderSessionScreen(appRoot, {
       store,
       pack: loadedPack,
+      isEntering: isRouteChanged,
       onMinimize: () => navigate('/today'),
       onOpenSettings: () => navigate('/settings'),
       onTogglePause: () => toggleActiveSessionPause({ rerender: false }),
@@ -321,7 +310,7 @@ function renderRoute(route) {
 
   document.body.classList.remove('is-fullscreen');
 
-  const swUpdateAvailable = Boolean(waitingSw);
+  const swUpdateAvailable = swUpdateManager.hasWaiting();
 
   const shell = createShell({
     route,
@@ -334,6 +323,10 @@ function renderRoute(route) {
     onOpenSession: () => navigate('/session', { transition: true }),
     onTogglePause: () => toggleActiveSessionPause({ rerender: true }),
   });
+
+  if (isRouteChanged) {
+    shell.main.classList.add('is-entering');
+  }
 
   appRoot.appendChild(shell.el);
 
@@ -465,16 +458,16 @@ function handleAppVisible() {
   if (document.visibilityState !== 'visible') return;
   const snap = store.snapshot();
   const dayStartHour = snap.settings?.dayStartHour ?? 4;
-  const nowVisible = new Date();
-  const currentDayKey = getDayKey(nowVisible, dayStartHour);
-  const currentCalendarDayKey = getCalendarDayKey(nowVisible);
   if (
-    (lastRenderedDayKey && currentDayKey !== lastRenderedDayKey) ||
-    (lastRenderedCalendarDayKey && currentCalendarDayKey !== lastRenderedCalendarDayKey)
+    shouldRerenderOnVisible({
+      lastRenderedDayKey,
+      lastRenderedCalendarDayKey,
+      now: new Date(),
+      dayStartHour,
+      currentRoute: router ? router.getCurrent() : null,
+    })
   ) {
-    if (router && router.getCurrent() !== '/session') {
-      renderCurrentRoute();
-    }
+    renderCurrentRoute();
   }
   checkGlobalStaleSession();
 }

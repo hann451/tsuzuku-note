@@ -28,13 +28,17 @@ import {
 import {
   addCompletedTodayEntry,
   addDayLogListId,
+  carryOverItemsToToday,
+  computeCarryoverItems,
   computeResumeCard,
   computeTodaySections,
   computeTodayTotals,
+  deferCarryoverItemsToPlan,
   removeCompletedTodayEntry,
   removeDayLogListId,
   setDayLogMinLineDone,
   shouldShowHomeScreenHint,
+  undoCarryoverAction,
 } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
@@ -204,10 +208,11 @@ export function openAddTaskSheet({ store, todayKey, defaultTrack = 'assignment',
       dueField.append(dueLbl, chipGroup, dateInput);
       form.appendChild(dueField);
 
-      // Progressive disclosure details
+      // Progressive disclosure details (UX §14)
       const details = document.createElement('details');
+      details.className = 'collapse-details';
       const summary = document.createElement('summary');
-      summary.className = 'text-link-btn';
+      summary.className = 'collapse-summary pressable';
       summary.textContent = t('taskAdd.detailsToggle');
       details.appendChild(summary);
 
@@ -597,14 +602,35 @@ function openRowContextSheet({
   openSheet({
     title: item.title,
     content: ({ close }) => {
-      const col = document.createElement('div');
-      col.className = 'sheet-actions-col';
+      const ul = document.createElement('ul');
+      ul.className = 'row-list';
 
-      const deferBtn = document.createElement('button');
-      deferBtn.type = 'button';
-      deferBtn.className = 'btn btn-secondary pressable';
-      deferBtn.textContent = t('today.menuDefer');
-      deferBtn.addEventListener('click', async () => {
+      function addActionRow(iconName, label, onSelect) {
+        const li = document.createElement('li');
+        li.className = 'row-item';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'row-body row-body--no-check pressable pressable-surface';
+
+        const main = document.createElement('span');
+        main.className = 'row-main';
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'row-shape-wrap';
+        iconWrap.appendChild(createIcon(iconName, { size: 16 }));
+        const textWrap = document.createElement('span');
+        textWrap.className = 'row-text';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'row-title';
+        titleEl.textContent = label;
+        textWrap.appendChild(titleEl);
+        main.append(iconWrap, textWrap);
+        btn.appendChild(main);
+        btn.addEventListener('click', onSelect);
+        li.appendChild(btn);
+        ul.appendChild(li);
+      }
+
+      addActionRow('clock', t('today.menuDefer'), async () => {
         try {
           await addDayLogListId(store, todayKey, 'deferred', item.excludeId);
           close('defer');
@@ -622,11 +648,7 @@ function openRowContextSheet({
         }
       });
 
-      const hideBtn = document.createElement('button');
-      hideBtn.type = 'button';
-      hideBtn.className = 'btn btn-secondary pressable';
-      hideBtn.textContent = t('today.menuHide');
-      hideBtn.addEventListener('click', async () => {
+      addActionRow('x', t('today.menuHide'), async () => {
         try {
           await addDayLogListId(store, todayKey, 'hidden', item.excludeId);
           close('hide');
@@ -644,17 +666,12 @@ function openRowContextSheet({
         }
       });
 
-      const detailBtn = document.createElement('button');
-      detailBtn.type = 'button';
-      detailBtn.className = 'btn btn-ghost pressable';
-      detailBtn.textContent = t('today.menuDetail');
-      detailBtn.addEventListener('click', () => {
+      addActionRow('chevron-right', t('today.menuDetail'), () => {
         close('detail');
         openItemDetailSheet({ item, settings, pack, onStartSession });
       });
 
-      col.append(deferBtn, hideBtn, detailBtn);
-      return col;
+      return ul;
     },
   });
 }
@@ -875,6 +892,15 @@ export function renderTodayScreen(
     nowMs: now.getTime(),
   });
 
+  const carryover = computeCarryoverItems({
+    tasks,
+    todos,
+    dayLog,
+    todayKey,
+    deadlineDayKey: calendarDayKey,
+    dayStartHour,
+  });
+
   const pendingRefreshTimers = [];
   let activeTotalTimer = null;
 
@@ -886,11 +912,21 @@ export function renderTodayScreen(
     }
   }
 
-  // Helper: Toggle Todo done/undone with Undo toast (P1-A: preserve demo flag on toggle)
-  async function handleToggleTodo(todo) {
+  // Helper: Toggle Todo done/undone with check pop & Undo toast (P1-A, UX M7-M9)
+  async function handleToggleTodo(todo, { rowEl = null, checkBtn = null } = {}) {
     const prev = { ...todo };
     const nowIso = formatLocalISO(new Date());
     const nextDone = !todo.done;
+
+    if (checkBtn) {
+      checkBtn.classList.toggle('is-checked', nextDone);
+      checkBtn.setAttribute('aria-pressed', nextDone ? 'true' : 'false');
+      if (nextDone) checkBtn.classList.add('just-checked');
+    }
+    if (rowEl) {
+      rowEl.classList.toggle('is-completed', nextDone);
+    }
+
     try {
       await store.put('todos', {
         ...prev,
@@ -898,11 +934,16 @@ export function renderTodayScreen(
         doneAt: nextDone ? nowIso : null,
         updatedAt: nowIso,
       });
-      onRefresh();
+      const refreshTimer = setTimeout(() => {
+        onRefresh();
+      }, 240);
+      pendingRefreshTimers.push(refreshTimer);
+
       showToast(nextDone ? t('today.toastCompleted') : t('today.toastUncompleted'), {
         actionLabel: t('today.toastUndo'),
         durationMs: 4000,
         onAction: async () => {
+          clearTimeout(refreshTimer);
           await store.put('todos', {
             ...prev,
             updatedAt: formatLocalISO(new Date()),
@@ -911,17 +952,29 @@ export function renderTodayScreen(
         },
       });
     } catch {
+      if (checkBtn) {
+        checkBtn.classList.toggle('is-checked', Boolean(todo.done));
+        checkBtn.classList.remove('just-checked');
+        checkBtn.setAttribute('aria-pressed', todo.done ? 'true' : 'false');
+      }
+      if (rowEl) {
+        rowEl.classList.toggle('is-completed', Boolean(todo.done));
+      }
       showToast(t('common.storageFullError'));
     }
   }
 
-  // Helper: Complete assignment/unit item (atomic read-modify-write on dayLogs, P1-4)
+  // Helper: Complete assignment/unit item (atomic read-modify-write on dayLogs, P1-4, UX M7-M9)
   async function handleCompleteItem(item, checkBtn) {
     if (checkBtn && checkBtn.dataset.done === '1') return;
+    const parentLi = checkBtn?.closest?.('li') || null;
     if (checkBtn) {
       checkBtn.dataset.done = '1';
-      checkBtn.classList.add('is-checked');
+      checkBtn.classList.add('is-checked', 'just-checked');
       checkBtn.setAttribute('aria-pressed', 'true');
+    }
+    if (parentLi) {
+      parentLi.classList.add('is-completed', 'is-checked');
     }
 
     const nowIso = formatLocalISO(new Date());
@@ -994,8 +1047,11 @@ export function renderTodayScreen(
     } catch {
       if (checkBtn) {
         delete checkBtn.dataset.done;
-        checkBtn.classList.remove('is-checked');
+        checkBtn.classList.remove('is-checked', 'just-checked');
         checkBtn.setAttribute('aria-pressed', 'false');
+      }
+      if (parentLi) {
+        parentLi.classList.remove('is-completed', 'is-checked');
       }
       showToast(t('common.storageFullError'));
       return;
@@ -1173,18 +1229,71 @@ export function renderTodayScreen(
   subline.addEventListener('click', () => onNavigate('/record'));
   container.appendChild(subline);
 
-  // 1. Resume Card ("前回ここまで") — shown above grid when not in light mode
+  // 0. Lightweight Carryover Reset Bar (Swarm guard #2: non-blaming 1-line bar)
+  if (!dayLog.lightMode && carryover.total > 0) {
+    const bar = document.createElement('div');
+    bar.className = 'carryover-bar';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', t('today.carryoverText', { count: carryover.total }));
+
+    const msg = document.createElement('span');
+    msg.className = 'carryover-text tabular';
+    msg.textContent = t('today.carryoverText', { count: carryover.total });
+
+    const actions = document.createElement('div');
+    actions.className = 'carryover-actions';
+
+    const carryBtn = document.createElement('button');
+    carryBtn.type = 'button';
+    carryBtn.className = 'carryover-btn carryover-btn--carry pressable';
+    carryBtn.textContent = t('today.carryoverCarry');
+    carryBtn.addEventListener('click', async () => {
+      try {
+        await carryOverItemsToToday(store, todayKey);
+        onRefresh();
+        showToast(t('today.carryoverToastCarried'), {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 4000,
+          onAction: async () => {
+            await undoCarryoverAction(store, todayKey, []);
+            onRefresh();
+          },
+        });
+      } catch {
+        showToast(t('common.storageFullError'));
+      }
+    });
+
+    const deferBtn = document.createElement('button');
+    deferBtn.type = 'button';
+    deferBtn.className = 'carryover-btn carryover-btn--defer pressable';
+    deferBtn.textContent = t('today.carryoverDefer');
+    deferBtn.addEventListener('click', async () => {
+      try {
+        const addedHiddenIds = await deferCarryoverItemsToPlan(store, todayKey, carryover);
+        onRefresh();
+        showToast(t('today.carryoverToastDeferred'), {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 4000,
+          onAction: async () => {
+            await undoCarryoverAction(store, todayKey, addedHiddenIds);
+            onRefresh();
+          },
+        });
+      } catch {
+        showToast(t('common.storageFullError'));
+      }
+    });
+
+    actions.append(carryBtn, deferBtn);
+    bar.append(msg, actions);
+    container.appendChild(bar);
+  }
+
+  // 1. Resume Card ("前回ここまで") — shown above grid when not in light mode (UX §7 T4-T5)
   if (resumeCard && !dayLog.lightMode) {
     const resumeSec = document.createElement('section');
     resumeSec.className = 'section-block today-resume-wrap';
-
-    const secHead = document.createElement('div');
-    secHead.className = 'section-heading';
-    const h2 = document.createElement('h2');
-    h2.className = 'section-title';
-    h2.textContent = t('today.resumeHeading');
-    secHead.appendChild(h2);
-    resumeSec.appendChild(secHead);
 
     const card = document.createElement('article');
     card.className = 'resume-card';
@@ -1192,6 +1301,11 @@ export function renderTodayScreen(
     const cardBodyBtn = document.createElement('button');
     cardBodyBtn.type = 'button';
     cardBodyBtn.className = 'resume-card-body pressable pressable-surface';
+
+    const eyebrow = document.createElement('div');
+    eyebrow.className = 'resume-eyebrow';
+    eyebrow.textContent = t('today.resumeHeading');
+    cardBodyBtn.appendChild(eyebrow);
 
     const trackLine = document.createElement('div');
     trackLine.className = 'resume-track-line';
@@ -1299,7 +1413,7 @@ export function renderTodayScreen(
 
       const addTodoBtn = document.createElement('button');
       addTodoBtn.type = 'submit';
-      addTodoBtn.className = 'btn btn-primary btn-sm pressable todo-add-submit';
+      addTodoBtn.className = 'btn btn-secondary btn-sm pressable todo-add-submit';
       addTodoBtn.textContent = t('today.todoAddBtn');
 
       titleRow.append(titleInput, addTodoBtn);
@@ -1381,7 +1495,7 @@ export function renderTodayScreen(
           onClick: () => {
             openTodoEditSheet({ todo, store, onRefresh });
           },
-          onCheck: () => handleToggleTodo(todo),
+          onCheck: (ctx) => handleToggleTodo(todo, ctx),
         });
       }
 
@@ -1430,18 +1544,6 @@ export function renderTodayScreen(
         const trackLbl = resolveTrackLabel('assignment', settings, pack);
 
         for (const item of ta.assignments) {
-          let metaText = null;
-          let metaIsBadge = false;
-          if (item.badge === 'overdue') {
-            metaText = t('today.badgeOverdue');
-            metaIsBadge = true;
-          } else if (item.badge === 'dueToday') {
-            metaText = t('today.badgeDueToday');
-            metaIsBadge = true;
-          } else if (typeof item.daysLeft === 'number') {
-            metaText = t('today.daysLeft', { days: item.daysLeft });
-          }
-
           const li = document.createElement('li');
           li.className = 'action-row';
 
@@ -1472,17 +1574,33 @@ export function renderTodayScreen(
           titleEl.textContent = item.title;
           textWrap.appendChild(titleEl);
 
-          const subParts = [];
-          if (item.dueOn) {
-            subParts.push(formatShortDateJa(item.dueOn));
+          // Subtitle with inline badge first (UX §6, §7 T10)
+          const hasBadge = item.badge === 'overdue' || item.badge === 'dueToday';
+          const dateParts = [];
+          if (item.dueOn) dateParts.push(formatShortDateJa(item.dueOn));
+          if (!hasBadge && typeof item.daysLeft === 'number') {
+            dateParts.push(t('today.daysLeft', { days: item.daysLeft }));
           }
-          if (metaText) {
-            subParts.push(metaText);
-          }
-          if (subParts.length > 0) {
+          if (hasBadge || dateParts.length > 0) {
             const subEl = document.createElement('span');
-            subEl.className = `row-subtitle tabular${metaIsBadge ? ' action-row-badge-sub' : ''}`;
-            subEl.textContent = subParts.join(' · ');
+            subEl.className = 'row-subtitle tabular';
+            if (item.badge === 'overdue') {
+              const b = document.createElement('span');
+              b.className = 'badge badge--solid';
+              b.textContent = t('today.badgeOverdue');
+              subEl.appendChild(b);
+            } else if (item.badge === 'dueToday') {
+              const b = document.createElement('span');
+              b.className = 'badge badge--outline';
+              b.textContent = t('today.badgeDueToday');
+              subEl.appendChild(b);
+            }
+            if (dateParts.length > 0) {
+              const dt = document.createElement('span');
+              dt.className = 'row-subtitle-text';
+              dt.textContent = dateParts.join(' · ');
+              subEl.appendChild(dt);
+            }
             textWrap.appendChild(subEl);
           }
 
@@ -1506,8 +1624,8 @@ export function renderTodayScreen(
 
           const startBtn = document.createElement('button');
           startBtn.type = 'button';
-          startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
-          startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+          startBtn.className = 'btn btn-sm action-start-btn pressable';
+          startBtn.append(createIcon('play', { size: 12 }), document.createTextNode(t('today.startBtn')));
           startBtn.addEventListener('click', () => {
             onStartSession({
               trackId: 'assignment',
@@ -1518,15 +1636,6 @@ export function renderTodayScreen(
           top.appendChild(startBtn);
 
           li.appendChild(top);
-
-          const taskLinks = resolveSessionLinks({ task: item.task, settings }).filter(
-            (l) => l.type === 'obsidian' || l.type === 'external'
-          );
-          const linksEl = createLinksRow(taskLinks);
-          if (linksEl) {
-            li.appendChild(linksEl);
-          }
-
           assignUl.appendChild(li);
         }
         sec.appendChild(assignUl);
@@ -1568,10 +1677,18 @@ export function renderTodayScreen(
         sec.appendChild(overflowBtn);
       }
 
-      // Completed-today items (Todos + Assignments) dimmed at bottom of Section 1
-      if (ta.completedTodos.length > 0 || ta.completedAssignments.length > 0) {
+      // Completed-today items (Todos + Assignments) collapsed in <details> (UX §7 T9)
+      const totalCompletedTa = ta.completedTodos.length + ta.completedAssignments.length;
+      if (totalCompletedTa > 0) {
+        const compDetails = document.createElement('details');
+        compDetails.className = 'collapse-details today-sublist';
+        const compSummary = document.createElement('summary');
+        compSummary.className = 'collapse-summary pressable';
+        compSummary.textContent = t('today.completedSummary', { count: totalCompletedTa });
+        compDetails.appendChild(compSummary);
+
         const compUl = document.createElement('ul');
-        compUl.className = 'row-list today-sublist';
+        compUl.className = 'row-list';
         const trackLbl = resolveTrackLabel('assignment', settings, pack);
 
         for (const td of ta.completedTodos) {
@@ -1594,7 +1711,8 @@ export function renderTodayScreen(
             })
           );
         }
-        sec.appendChild(compUl);
+        compDetails.appendChild(compUl);
+        sec.appendChild(compDetails);
       }
 
       leftCol.appendChild(sec);
@@ -1612,17 +1730,23 @@ export function renderTodayScreen(
       const h2 = document.createElement('h2');
       h2.className = 'section-title';
       h2.textContent = mapTabLabel;
+      secHead.appendChild(h2);
       if (ex.items.length > 0) {
         const countEl = document.createElement('span');
         countEl.className = 'section-count';
         countEl.textContent = `${ex.items.length}件`;
-        secHead.append(h2, countEl);
-      } else {
-        secHead.appendChild(h2);
+        secHead.appendChild(countEl);
       }
+      // Inline navigation link to Unit Map tab (UX §7 T8)
+      const mapNavBtn = document.createElement('button');
+      mapNavBtn.type = 'button';
+      mapNavBtn.className = 'section-nav-link section-nav-link--inline pressable';
+      mapNavBtn.textContent = t('today.examAllLink', { label: mapTabLabel });
+      mapNavBtn.addEventListener('click', () => onNavigate('/map'));
+      secHead.appendChild(mapNavBtn);
       sec.appendChild(secHead);
 
-      if (ex.items.length > 0 || ex.completedItems.length > 0) {
+      if (ex.items.length > 0) {
         const ul = document.createElement('ul');
         ul.className = 'row-list';
 
@@ -1656,18 +1780,34 @@ export function renderTodayScreen(
           titleEl.textContent = item.title;
           textWrap.appendChild(titleEl);
 
-          const subParts = [];
           if (item.isReview) {
-            if (item.badge === 'overdue') subParts.push(`${t('today.badgeReview')} · ${t('today.badgeOverdue')}`);
-            else if (item.badge === 'dueToday') subParts.push(`${t('today.badgeReview')} · ${t('today.badgeDueToday')}`);
-            else subParts.push(t('today.badgeReview'));
-          } else if (item.unit?.field) {
-            subParts.push(item.unit.field);
-          }
-          if (subParts.length > 0) {
             const subEl = document.createElement('span');
-            subEl.className = `row-subtitle${item.isReview ? ' action-row-badge-sub' : ''}`;
-            subEl.textContent = subParts.join(' · ');
+            subEl.className = 'row-subtitle tabular';
+            if (item.badge === 'overdue') {
+              const b = document.createElement('span');
+              b.className = 'badge badge--solid';
+              b.textContent = t('today.badgeOverdue');
+              subEl.appendChild(b);
+            } else {
+              const b = document.createElement('span');
+              b.className = 'badge badge--outline';
+              b.textContent = t('today.badgeReview');
+              subEl.appendChild(b);
+            }
+            if (item.dueOn) {
+              const dt = document.createElement('span');
+              dt.className = 'row-subtitle-text';
+              dt.textContent = formatShortDateJa(item.dueOn);
+              subEl.appendChild(dt);
+            }
+            textWrap.appendChild(subEl);
+          } else if (item.unit?.field) {
+            const subEl = document.createElement('span');
+            subEl.className = 'row-subtitle';
+            const ft = document.createElement('span');
+            ft.className = 'row-subtitle-text';
+            ft.textContent = item.unit.field;
+            subEl.appendChild(ft);
             textWrap.appendChild(subEl);
           }
 
@@ -1691,8 +1831,8 @@ export function renderTodayScreen(
 
           const startBtn = document.createElement('button');
           startBtn.type = 'button';
-          startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
-          startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+          startBtn.className = 'btn btn-sm action-start-btn pressable';
+          startBtn.append(createIcon('play', { size: 12 }), document.createTextNode(t('today.startBtn')));
           startBtn.addEventListener('click', () => {
             onStartSession({
               trackId: 'exam',
@@ -1703,23 +1843,37 @@ export function renderTodayScreen(
           top.appendChild(startBtn);
 
           li.appendChild(top);
-
-          // Unit guide/quiz links (settings.links > pack.defaultLinks)
-          const unitLinks = resolveSessionLinks({ unit: item.unit, settings, pack });
-          const linksEl = createLinksRow(unitLinks);
-          if (linksEl) {
-            li.appendChild(linksEl);
-          }
-
           ul.appendChild(li);
         }
 
-        // Completed-today units dimmed at bottom
+        sec.appendChild(ul);
+      } else if (ex.completedItems.length === 0) {
+        const hasPack = Boolean(pack && Array.isArray(pack.units) && pack.units.length > 0);
+        sec.appendChild(
+          createSectionEmptyRow({
+            message: hasPack ? t('today.examEmptyHint') : t('today.examNoPackHint'),
+            actionLabel: hasPack ? t('today.examOpenMap') : t('today.examOpenSettings'),
+            onAction: () => onNavigate(hasPack ? '/map' : '/settings'),
+          })
+        );
+      }
+
+      // Completed-today units collapsed in <details> (UX §7 T9)
+      if (ex.completedItems.length > 0) {
+        const compDetails = document.createElement('details');
+        compDetails.className = 'collapse-details today-sublist';
+        const compSummary = document.createElement('summary');
+        compSummary.className = 'collapse-summary pressable';
+        compSummary.textContent = t('today.completedSummary', { count: ex.completedItems.length });
+        compDetails.appendChild(compSummary);
+
+        const compUl = document.createElement('ul');
+        compUl.className = 'row-list';
         for (const item of ex.completedItems) {
           const displayTitle = item.isReview
             ? t('today.reviewPrefix', { title: item.title })
             : item.title;
-          ul.appendChild(
+          compUl.appendChild(
             createRow({
               title: displayTitle,
               trackId: 'exam',
@@ -1734,26 +1888,9 @@ export function renderTodayScreen(
             })
           );
         }
-
-        sec.appendChild(ul);
-      } else {
-        const hasPack = Boolean(pack && Array.isArray(pack.units) && pack.units.length > 0);
-        sec.appendChild(
-          createSectionEmptyRow({
-            message: hasPack ? t('today.examEmptyHint') : t('today.examNoPackHint'),
-            actionLabel: hasPack ? t('today.examOpenMap') : t('today.examOpenSettings'),
-            onAction: () => onNavigate(hasPack ? '/map' : '/settings'),
-          })
-        );
+        compDetails.appendChild(compUl);
+        sec.appendChild(compDetails);
       }
-
-      // Single-line navigation link to Unit Map tab
-      const mapNavBtn = document.createElement('button');
-      mapNavBtn.type = 'button';
-      mapNavBtn.className = 'section-nav-link pressable';
-      mapNavBtn.textContent = t('today.examAllLink', { label: mapTabLabel });
-      mapNavBtn.addEventListener('click', () => onNavigate('/map'));
-      sec.appendChild(mapNavBtn);
 
       rightCol.appendChild(sec);
     }
@@ -1770,20 +1907,27 @@ export function renderTodayScreen(
       const h2 = document.createElement('h2');
       h2.className = 'section-title';
       h2.textContent = t('today.sectionResearch');
+      secHead.appendChild(h2);
       if (res.items.length > 0) {
         const countEl = document.createElement('span');
         countEl.className = 'section-count';
         countEl.textContent = `${res.items.length}件`;
-        secHead.append(h2, countEl);
-      } else {
-        secHead.appendChild(h2);
+        secHead.appendChild(countEl);
       }
+      // Inline navigation link to Plan tab (Research segment, UX §7 T8)
+      const planNavBtn = document.createElement('button');
+      planNavBtn.type = 'button';
+      planNavBtn.className = 'section-nav-link section-nav-link--inline pressable';
+      planNavBtn.textContent = t('today.researchAllLink');
+      planNavBtn.addEventListener('click', () => navigateToPlan('research'));
+      secHead.appendChild(planNavBtn);
       sec.appendChild(secHead);
 
-      if (res.items.length > 0 || res.completedItems.length > 0) {
+      const researchLabel = resolveTrackLabel('research', settings, pack);
+
+      if (res.items.length > 0) {
         const ul = document.createElement('ul');
         ul.className = 'row-list';
-        const researchLabel = resolveTrackLabel('research', settings, pack);
 
         for (const item of res.items) {
           const li = document.createElement('li');
@@ -1811,7 +1955,10 @@ export function renderTodayScreen(
           if (item.nextStep) {
             const nextEl = document.createElement('span');
             nextEl.className = 'row-subtitle';
-            nextEl.textContent = t('today.nextStepPrefix', { text: item.nextStep });
+            const nt = document.createElement('span');
+            nt.className = 'row-subtitle-text';
+            nt.textContent = t('today.nextStepPrefix', { text: item.nextStep });
+            nextEl.appendChild(nt);
             textWrap.appendChild(nextEl);
           }
 
@@ -1835,8 +1982,8 @@ export function renderTodayScreen(
 
           const startBtn = document.createElement('button');
           startBtn.type = 'button';
-          startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
-          startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+          startBtn.className = 'btn btn-sm action-start-btn pressable';
+          startBtn.append(createIcon('play', { size: 12 }), document.createTextNode(t('today.startBtn')));
           startBtn.addEventListener('click', () => {
             onStartSession({
               trackId: 'research',
@@ -1847,41 +1994,11 @@ export function renderTodayScreen(
           top.appendChild(startBtn);
 
           li.appendChild(top);
-
-          // Obsidian link if configured on task or via settings.links.obsidianVault
-          const taskLinks = resolveSessionLinks({ task: item.task, settings }).filter(
-            (l) => l.type === 'obsidian' || l.type === 'external'
-          );
-          const linksEl = createLinksRow(taskLinks);
-          if (linksEl) {
-            linksEl.classList.add('action-row-links--no-check');
-            li.appendChild(linksEl);
-          }
-
           ul.appendChild(li);
         }
 
-        // Completed-today research themes dimmed at bottom
-        for (const item of res.completedItems) {
-          ul.appendChild(
-            createRow({
-              title: item.title,
-              subtitle: item.nextStep ? t('today.nextStepPrefix', { text: item.nextStep }) : null,
-              trackId: 'research',
-              trackLabel: researchLabel,
-              checked: true,
-              showChevron: false,
-              checkAriaLabel: t('today.uncheckAria', { title: item.title }),
-              onClick: () => {
-                openItemDetailSheet({ item, settings, pack, onStartSession });
-              },
-              onCheck: () => handleUncompleteItem(item),
-            })
-          );
-        }
-
         sec.appendChild(ul);
-      } else {
+      } else if (res.completedItems.length === 0) {
         sec.appendChild(
           createSectionEmptyRow({
             message: t('today.researchEmptyHint'),
@@ -1898,13 +2015,37 @@ export function renderTodayScreen(
         );
       }
 
-      // Single-line navigation link to Plan tab (Research segment)
-      const planNavBtn = document.createElement('button');
-      planNavBtn.type = 'button';
-      planNavBtn.className = 'section-nav-link pressable';
-      planNavBtn.textContent = t('today.researchAllLink');
-      planNavBtn.addEventListener('click', () => navigateToPlan('research'));
-      sec.appendChild(planNavBtn);
+      // Completed-today research themes collapsed in <details> (UX §7 T9)
+      if (res.completedItems.length > 0) {
+        const compDetails = document.createElement('details');
+        compDetails.className = 'collapse-details today-sublist';
+        const compSummary = document.createElement('summary');
+        compSummary.className = 'collapse-summary pressable';
+        compSummary.textContent = t('today.completedSummary', { count: res.completedItems.length });
+        compDetails.appendChild(compSummary);
+
+        const compUl = document.createElement('ul');
+        compUl.className = 'row-list';
+        for (const item of res.completedItems) {
+          compUl.appendChild(
+            createRow({
+              title: item.title,
+              subtitle: item.nextStep ? t('today.nextStepPrefix', { text: item.nextStep }) : null,
+              trackId: 'research',
+              trackLabel: researchLabel,
+              checked: true,
+              showChevron: false,
+              checkAriaLabel: t('today.uncheckAria', { title: item.title }),
+              onClick: () => {
+                openItemDetailSheet({ item, settings, pack, onStartSession });
+              },
+              onCheck: () => handleUncompleteItem(item),
+            })
+          );
+        }
+        compDetails.appendChild(compUl);
+        sec.appendChild(compDetails);
+      }
 
       rightCol.appendChild(sec);
     }
@@ -1939,21 +2080,42 @@ export function renderTodayScreen(
   const minTitle = `${minLabel} · ${t('today.minLineMeta', { minutes: minMinutes })}`;
 
   const minLineLinks = resolveSessionLinks({ minLine: true, settings, pack });
-  const handleToggleMinLine = async () => {
+  const handleToggleMinLine = async ({ checkBtn } = {}) => {
     const prevDone = Boolean(dayLog.minLineDone);
     const nextDone = !prevDone;
+    const parentLi = checkBtn?.closest?.('li') || null;
+    if (checkBtn) {
+      checkBtn.classList.toggle('is-checked', nextDone);
+      checkBtn.setAttribute('aria-pressed', nextDone ? 'true' : 'false');
+      if (nextDone) checkBtn.classList.add('just-checked');
+    }
+    if (parentLi) {
+      parentLi.classList.toggle('is-checked', nextDone);
+    }
     try {
       await setDayLogMinLineDone(store, todayKey, nextDone);
-      onRefresh();
+      const refreshTimer = setTimeout(() => {
+        onRefresh();
+      }, 240);
+      pendingRefreshTimers.push(refreshTimer);
       showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
         actionLabel: t('today.toastUndo'),
         durationMs: 4000,
         onAction: async () => {
+          clearTimeout(refreshTimer);
           await setDayLogMinLineDone(store, todayKey, prevDone);
           onRefresh();
         },
       });
     } catch {
+      if (checkBtn) {
+        checkBtn.classList.toggle('is-checked', prevDone);
+        checkBtn.classList.remove('just-checked');
+        checkBtn.setAttribute('aria-pressed', prevDone ? 'true' : 'false');
+      }
+      if (parentLi) {
+        parentLi.classList.toggle('is-checked', prevDone);
+      }
       showToast(t('common.storageFullError'));
     }
   };
@@ -1995,8 +2157,8 @@ export function renderTodayScreen(
 
     const startBtn = document.createElement('button');
     startBtn.type = 'button';
-    startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
-    startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+    startBtn.className = 'btn btn-sm action-start-btn pressable';
+    startBtn.append(createIcon('play', { size: 12 }), document.createTextNode(t('today.startBtn')));
     startBtn.addEventListener('click', startMinLineSession);
     top.appendChild(startBtn);
 

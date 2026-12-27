@@ -6,18 +6,23 @@ import {
   addCompletedTodayEntry,
   addDayLogListId,
   ASSIGNMENT_SECTION_LIMIT,
+  carryOverItemsToToday,
+  computeCarryoverItems,
   computeResumeCard,
   computeTodayList,
   computeTodaySections,
   computeTodayTotals,
   computeUrgentDeadlineOverflow,
+  deferCarryoverItemsToPlan,
   EXAM_SECTION_LIMIT,
   HOME_SCREEN_HINT_COOLDOWN_MS,
   removeCompletedTodayEntry,
   removeDayLogListId,
   shouldShowHomeScreenHint,
   TODO_VISIBLE_LIMIT,
+  undoCarryoverAction,
 } from '../src/domain/today.js';
+import { createMemoryStore } from './helpers/memory-storage.js';
 import { createLocalAdapter } from '../src/store/adapters/local.js';
 import { createStore } from '../src/store/index.js';
 import { parseRoute } from '../src/router.js';
@@ -628,4 +633,164 @@ test('P1-12 & P2-10 (Audit): computeTodayTotals sums seconds before flooring and
 test('P1-14 (Audit): /dev/kit route is hidden unless ?dev=1', () => {
   assert.equal(parseRoute('#/dev/kit', { devMode: false }), '/today');
   assert.equal(parseRoute('#/dev/kit', { devMode: true }), '/dev/kit');
+});
+
+test('DK-07: todo doneAt at exact 04:00:00 belongs to new study day', () => {
+  const exact4am = formatLocalISO(new Date(2026, 11, 27, 4, 0, 0));
+  const sections = computeTodaySections({
+    tasks: [],
+    todos: [{ id: 'td_4am', title: '4時完了', done: true, doneAt: exact4am, deletedAt: null }],
+    unitProgress: [],
+    pack: samplePack,
+    dayLog: null,
+    settings: { dayStartHour: 4 },
+    todayKey: '2026-12-27',
+  });
+  assert.deepEqual(sections.todoAndAssignments.completedTodos.map((td) => td.id), ['td_4am']);
+});
+
+test(
+  'DL-01: malformed dueOn values should not crash computeTodaySections',
+  { todo: '既知バグ: 形式外 dueOn で parseDayKey が例外を投げる（設計書§11）' },
+  () => {
+    const tasks = [
+      { id: 't_bad1', trackId: 'assignment', title: 'スラッシュ', dueOn: '2026/12/27', status: 'open' },
+      { id: 't_bad2', trackId: 'assignment', title: '不正月', dueOn: '2026-13-01', status: 'open' },
+    ];
+    assert.doesNotThrow(() =>
+      computeTodaySections({ tasks, todos: [], unitProgress: [], pack: samplePack, todayKey: '2026-12-27' })
+    );
+  }
+);
+
+test('DL-02 & DL-04 & DL-05 & RV-05: urgent overflow boundaries, exclusions, assignment sort order, and unknown unitProgress safety', () => {
+  // DL-02: at 01:15 (todayKey 12/26, deadlineDayKey 12/27), tasks due 12/26..12/30 with 2 displayed -> overflow is 2 (12/28 & 12/29)
+  const dlTasks = [
+    { id: 't26', trackId: 'assignment', title: '12/26', dueOn: '2026-12-26', status: 'open' },
+    { id: 't27', trackId: 'assignment', title: '12/27', dueOn: '2026-12-27', status: 'open' },
+    { id: 't28', trackId: 'assignment', title: '12/28', dueOn: '2026-12-28', status: 'open' },
+    { id: 't29', trackId: 'assignment', title: '12/29', dueOn: '2026-12-29', status: 'open' },
+    { id: 't30', trackId: 'assignment', title: '12/30', dueOn: '2026-12-30', status: 'open' },
+  ];
+  const displayed = [
+    { slot: 'assignment', ref: { type: 'task', id: 't26' } },
+    { slot: 'assignment', ref: { type: 'task', id: 't27' } },
+  ];
+  assert.equal(
+    computeUrgentDeadlineOverflow({
+      tasks: dlTasks,
+      displayedItems: displayed,
+      todayKey: '2026-12-26',
+      deadlineDayKey: '2026-12-27',
+    }),
+    2
+  );
+
+  // DL-04: resumeCard target, deleted, research, done, no-due tasks are excluded from urgent overflow
+  const dl04Tasks = [
+    { id: 't_res', trackId: 'assignment', title: '前回カード', dueOn: '2026-12-27', status: 'open' },
+    { id: 't_del', trackId: 'assignment', title: '削除済み', dueOn: '2026-12-27', status: 'open', deletedAt: '2026-12-26T10:00:00+09:00' },
+    { id: 't_rsch', trackId: 'research', title: '研究', dueOn: '2026-12-27', status: 'open' },
+    { id: 't_done', trackId: 'assignment', title: '完了', dueOn: '2026-12-27', status: 'done' },
+    { id: 't_nodue', trackId: 'assignment', title: '締切なし', dueOn: null, status: 'open' },
+  ];
+  assert.equal(
+    computeUrgentDeadlineOverflow({
+      tasks: dl04Tasks,
+      displayedItems: [],
+      todayKey: '2026-12-27',
+      deadlineDayKey: '2026-12-27',
+      resumeCard: { ref: { type: 'task', id: 't_res' }, task: dl04Tasks[0] },
+    }),
+    0
+  );
+
+  // DL-05: overdue -> same dueOn sorted by createdAt asc -> noDue last
+  const sortTasks = [
+    { id: 't_nodue', trackId: 'assignment', title: 'なし', dueOn: null, status: 'open', createdAt: '2026-12-20T09:00:00+09:00' },
+    { id: 't_same_b', trackId: 'assignment', title: '同日B', dueOn: '2026-12-28', status: 'open', createdAt: '2026-12-25T12:00:00+09:00' },
+    { id: 't_same_a', trackId: 'assignment', title: '同日A', dueOn: '2026-12-28', status: 'open', createdAt: '2026-12-25T08:00:00+09:00' },
+    { id: 't_over', trackId: 'assignment', title: '期限切れ', dueOn: '2026-12-25', status: 'open', createdAt: '2026-12-26T10:00:00+09:00' },
+  ];
+  const secSorted = computeTodaySections({
+    tasks: sortTasks,
+    todos: [],
+    unitProgress: [],
+    pack: samplePack,
+    todayKey: '2026-12-27',
+    deadlineDayKey: '2026-12-27',
+  });
+  assert.deepEqual(
+    secSorted.todoAndAssignments.assignments.map((a) => a.ref.id),
+    ['t_over', 't_same_a', 't_same_b', 't_nodue']
+  );
+
+  // RV-05: overdue unitProgress for unit absent from pack does not throw and is omitted
+  const secOrphan = computeTodaySections({
+    tasks: [],
+    todos: [],
+    unitProgress: [
+      { id: 'sample-exam:ghost-unit', packId: 'sample-exam', unitId: 'ghost-unit', status: 'reviewing', review: { stage: 0, dueOn: '2026-12-20' } },
+    ],
+    pack: samplePack,
+    todayKey: '2026-12-27',
+  });
+  assert.ok(!secOrphan.exam.items.some((i) => i.ref.id === 'ghost-unit'));
+});
+
+test('Swarm Guard #2: computeCarryoverItems, carryOverItemsToToday, deferCarryoverItemsToPlan, and undoCarryoverAction', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+  const todayKey = '2026-12-27';
+
+  const todos = [
+    { id: 'td_yest', title: '昨日のTodo', done: false, createdAt: formatLocalISO(new Date(2026, 11, 26, 20, 0, 0)), deletedAt: null },
+    { id: 'td_today', title: '今日のTodo', done: false, createdAt: formatLocalISO(new Date(2026, 11, 27, 9, 0, 0)), deletedAt: null },
+    { id: 'td_done', title: '完了済み', done: true, createdAt: formatLocalISO(new Date(2026, 11, 25, 20, 0, 0)), deletedAt: null },
+  ];
+  const tasks = [
+    { id: 't_over', trackId: 'assignment', title: '前日締切課題', dueOn: '2026-12-26', status: 'open', deletedAt: null },
+    { id: 't_today', trackId: 'assignment', title: '今日締切課題', dueOn: '2026-12-27', status: 'open', deletedAt: null },
+  ];
+
+  // Detects yesterday's open todo + overdue assignment (total 2)
+  const co = computeCarryoverItems({
+    tasks,
+    todos,
+    dayLog: null,
+    todayKey,
+    deadlineDayKey: todayKey,
+    dayStartHour: 4,
+  });
+  assert.equal(co.total, 2);
+  assert.deepEqual(co.todos.map((x) => x.id), ['td_yest']);
+  assert.deepEqual(co.assignments.map((x) => x.id), ['t_over']);
+
+  // Carry over dismisses bar while keeping both items visible in Today
+  await carryOverItemsToToday(store, todayKey);
+  const logCarry = await store.get('dayLogs', todayKey);
+  assert.equal(computeCarryoverItems({ tasks, todos, dayLog: logCarry, todayKey, deadlineDayKey: todayKey }).total, 0);
+  const secAfterCarry = computeTodaySections({ tasks, todos, unitProgress: [], pack: samplePack, dayLog: logCarry, todayKey });
+  assert.ok(secAfterCarry.todoAndAssignments.openTodos.some((td) => td.id === 'td_yest'));
+  assert.ok(secAfterCarry.todoAndAssignments.assignments.some((a) => a.ref.id === 't_over'));
+
+  // Undo restores carryover bar
+  await undoCarryoverAction(store, todayKey, []);
+  const logUndone = await store.get('dayLogs', todayKey);
+  assert.equal(computeCarryoverItems({ tasks, todos, dayLog: logUndone, todayKey, deadlineDayKey: todayKey }).total, 2);
+
+  // Defer moves yesterday's items out of Today (hiding from Today while keeping tasks/todos intact for Plan)
+  const addedHidden = await deferCarryoverItemsToPlan(store, todayKey, co);
+  const logDeferred = await store.get('dayLogs', todayKey);
+  assert.equal(computeCarryoverItems({ tasks, todos, dayLog: logDeferred, todayKey, deadlineDayKey: todayKey }).total, 0);
+  const secAfterDefer = computeTodaySections({ tasks, todos, unitProgress: [], pack: samplePack, dayLog: logDeferred, todayKey });
+  assert.deepEqual(secAfterDefer.todoAndAssignments.openTodos.map((td) => td.id), ['td_today']);
+  assert.deepEqual(secAfterDefer.todoAndAssignments.assignments.map((a) => a.ref.id), ['t_today']);
+
+  // Undo defer brings them right back to Today and re-enables bar
+  await undoCarryoverAction(store, todayKey, addedHidden);
+  const logRestored = await store.get('dayLogs', todayKey);
+  const secRestored = computeTodaySections({ tasks, todos, unitProgress: [], pack: samplePack, dayLog: logRestored, todayKey });
+  assert.equal(secRestored.todoAndAssignments.openTodos.length, 2);
+  assert.equal(secRestored.todoAndAssignments.assignments.length, 2);
 });

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.js",
+    "test:tz": "TZ=Asia/Tokyo node --test test/*.test.js && TZ=UTC node --test test/*.test.js && TZ=America/Los_Angeles node --test test/*.test.js",
     "sw:update": "node scripts/update-sw.js"
   }
 }

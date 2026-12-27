@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import {
   resolveEffectiveLinks,
@@ -542,4 +543,75 @@ test('Brief 8: validatePack enforces https:-only scheme for defaultLinks and run
   );
   assert.equal(eff.guideBase, null);
   assert.equal(eff.quizBase, null);
+});
+
+test('LK-01 & LK-03: all 38 fe-sample units resolve 2 unique learn/quiz links; custom pack without defaults returns 0 links safely', () => {
+  const sampleJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'content/packs/fe-sample.json'), 'utf8')
+  );
+  assert.equal(sampleJson.units.length, 38);
+
+  const seenIds = new Set();
+  for (const unit of sampleJson.units) {
+    assert.equal(seenIds.has(unit.id), false, `Duplicate unit ID: ${unit.id}`);
+    seenIds.add(unit.id);
+    const links = resolveSessionLinks({ unit, settings: {}, pack: sampleJson });
+    assert.equal(links.length, 2, `Expected 2 links for ${unit.id}`);
+    assert.ok(links[0].href.endsWith(`learn.html#${unit.id}`), `Unexpected guide href: ${links[0].href}`);
+    assert.ok(links[1].href.endsWith(`quiz.html?unit=${unit.id}`), `Unexpected quiz href: ${links[1].href}`);
+  }
+
+  // LK-03: custom pack with no defaultLinks and empty settings -> 0 links, no throw
+  const customPack = makeBasePack([
+    {
+      id: 'c-1',
+      title: '独自単元',
+      links: [{ type: 'guide', label: '解説', href: '{guideBase}#c-1' }],
+    },
+  ]);
+  assert.deepEqual(
+    resolveSessionLinks({ unit: customPack.units[0], settings: {}, pack: customPack }),
+    []
+  );
+});
+
+test('LK-02: fe-sample.json unit link labels match ../fe-exam-site/unit-map.js coverage levels', (t) => {
+  const unitMapPath = path.resolve(rootDir, '../fe-exam-site/unit-map.js');
+  if (!fs.existsSync(unitMapPath)) {
+    t.skip('fe-exam-site/unit-map.js not present');
+    return;
+  }
+  const src = fs.readFileSync(unitMapPath, 'utf8');
+  const sandbox = {};
+  vm.runInNewContext(`${src}\nthis.__UNIT_MAP = UNIT_MAP;`, sandbox);
+  const unitMap = sandbox.__UNIT_MAP;
+
+  const sampleJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'content/packs/fe-sample.json'), 'utf8')
+  );
+  assert.equal(Object.keys(unitMap).length, sampleJson.units.length);
+
+  for (const unit of sampleJson.units) {
+    const entry = unitMap[unit.id];
+    assert.ok(entry, `Missing unit-map entry for ${unit.id}`);
+    const guide = unit.links.find((l) => l.type === 'guide');
+    const quiz = unit.links.find((l) => l.type === 'quiz');
+    assert.ok(guide && quiz);
+
+    if (entry.learnCover === 'full') {
+      assert.ok(guide.label.startsWith('解説'), `${unit.id} guide: ${guide.label}`);
+    } else if (entry.learnCover === 'partial') {
+      assert.ok(guide.label.startsWith('関連解説'), `${unit.id} guide: ${guide.label}`);
+    } else if (entry.learnCover === 'none') {
+      assert.ok(guide.label.includes('解説はなし'), `${unit.id} guide: ${guide.label}`);
+    }
+
+    if (entry.quizCover === 'full') {
+      assert.ok(quiz.label.startsWith('出題'), `${unit.id} quiz: ${quiz.label}`);
+    } else if (entry.quizCover === 'partial') {
+      assert.ok(quiz.label.startsWith('近い問題を出題'), `${unit.id} quiz: ${quiz.label}`);
+    } else if (entry.quizCover === 'none') {
+      assert.ok(quiz.label.includes('から出題'), `${unit.id} quiz: ${quiz.label}`);
+    }
+  }
 });

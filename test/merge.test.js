@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CURRENT_SCHEMA_VERSION, mergeRecords, migrateData } from '../src/store/migrate.js';
-import { buildExportPayload, validateExportPayload } from '../src/domain/export.js';
+import { buildExportPayload, summarizePayloadCounts, validateExportPayload } from '../src/domain/export.js';
 import { createLocalAdapter, keyFor } from '../src/store/adapters/local.js';
 import { createStore } from '../src/store/index.js';
 
@@ -363,4 +363,145 @@ test('P2-5 (Reaudit): migrateData & importAll strip active demoTrial sessions fr
   assert.ok(allMerged.find((s) => s.id === 's_local_trial_tomb')?.deletedAt);
   assert.ok(allMerged.find((s) => s.id === 's_remote_trial_tomb')?.deletedAt);
   assert.equal(allMerged.find((s) => s.id === 's_local_trial_active'), undefined);
+});
+
+test('DP-17: merging the same payload twice is idempotent (2nd pass added 0, updated 0)', async () => {
+  const store = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await store.init();
+  const payload = {
+    meta: { schemaVersion: 2, app: { name: 'つづくノート', version: '0.1.0' } },
+    tasks: [{ id: 't_1', trackId: 'assignment', title: '課題1', status: 'open', updatedAt: '2026-12-27T10:00:00+09:00' }],
+    sessions: [{ id: 's_1', trackId: 'exam', dayKey: '2026-12-27', updatedAt: '2026-12-27T10:00:00+09:00' }],
+    unitProgress: [],
+    dayLogs: [],
+    todos: [{ id: 'td_1', title: 'Todo1', done: false, updatedAt: '2026-12-27T10:00:00+09:00' }],
+  };
+
+  const r1 = await store.importAll(payload, 'merge');
+  assert.equal(r1.collections.tasks.added, 1);
+  const r2 = await store.importAll(payload, 'merge');
+  for (const stats of Object.values(r2.collections)) {
+    assert.equal(stats.added, 0);
+    assert.equal(stats.updated, 0);
+  }
+});
+
+test('DP-18: mergeRecords keeps existing when updatedAt is equal, missing on incoming, or missing on both', () => {
+  const existing = [
+    { id: 'a', title: '既存A', updatedAt: '2026-12-27T10:00:00+09:00' },
+    { id: 'b', title: '既存B', updatedAt: '2026-12-27T10:00:00+09:00' },
+    { id: 'c', title: '既存C' },
+  ];
+  const incoming = [
+    { id: 'a', title: '取込A', updatedAt: '2026-12-27T10:00:00+09:00' },
+    { id: 'b', title: '取込B' },
+    { id: 'c', title: '取込C' },
+  ];
+
+  const { records, stats } = mergeRecords(existing, incoming);
+  const byId = new Map(records.map((r) => [r.id, r]));
+  assert.equal(byId.get('a').title, '既存A');
+  assert.equal(byId.get('b').title, '既存B');
+  assert.equal(byId.get('c').title, '既存C');
+  assert.deepEqual(stats, { added: 0, updated: 0, kept: 3 });
+});
+
+test('DP-21: merge succeeds while activeSession is running and preserves activeSession untouched', async () => {
+  const store = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await store.init();
+  const running = { id: 's_live', trackId: 'exam', startedAtMs: 1766800000000, pausedMs: 0 };
+  await store.setActiveSession(running);
+
+  await store.importAll(
+    {
+      meta: { schemaVersion: 2, app: { name: 'つづくノート', version: '0.1.0' } },
+      tasks: [{ id: 't_merge', trackId: 'assignment', title: '統合課題', status: 'open', updatedAt: '2026-12-27T10:00:00+09:00' }],
+      sessions: [],
+      unitProgress: [],
+      dayLogs: [],
+      todos: [],
+    },
+    'merge'
+  );
+
+  assert.deepEqual(store.getActiveSession(), running);
+  assert.ok(await store.get('tasks', 't_merge'));
+});
+
+test('IE-05 & IE-06 & IE-08: merge stats/summary counts, demo cleanup on merge, and v1 replace without todos', async () => {
+  // IE-05: 2 existing + 3 incoming -> added 1, updated 1, kept 1; summarizePayloadCounts excludes demo/deleted/demoTrial
+  const store = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await store.init();
+  await store.put('tasks', { id: 't_keep', trackId: 'assignment', title: 'ローカル新', status: 'open', updatedAt: '2026-12-27T12:00:00+09:00' });
+  await store.put('tasks', { id: 't_upd', trackId: 'assignment', title: 'ローカル旧', status: 'open', updatedAt: '2026-12-27T09:00:00+09:00' });
+
+  const rep = await store.importAll(
+    {
+      meta: { schemaVersion: 2, app: { name: 'つづくノート', version: '0.1.0' } },
+      tasks: [
+        { id: 't_keep', trackId: 'assignment', title: '取込旧', status: 'open', updatedAt: '2026-12-27T10:00:00+09:00' },
+        { id: 't_upd', trackId: 'assignment', title: '取込新', status: 'open', updatedAt: '2026-12-27T11:00:00+09:00' },
+        { id: 't_add', trackId: 'assignment', title: '取込追加', status: 'open', updatedAt: '2026-12-27T11:00:00+09:00' },
+      ],
+      sessions: [],
+      unitProgress: [],
+      dayLogs: [],
+      todos: [],
+    },
+    'merge'
+  );
+  assert.deepEqual(rep.collections.tasks, { added: 1, updated: 1, kept: 1, total: 3 });
+
+  const counts = summarizePayloadCounts({
+    tasks: [
+      { id: 'a', deletedAt: null },
+      { id: 'b', demo: true, deletedAt: null },
+      { id: 'c', deletedAt: '2026-12-27T10:00:00+09:00' },
+    ],
+    sessions: [
+      { id: 's1', deletedAt: null },
+      { id: 's2', demoTrial: true, deletedAt: null },
+    ],
+    todos: [],
+    unitProgress: [],
+  });
+  assert.equal(counts.tasks, 1);
+  assert.equal(counts.sessions, 1);
+
+  // IE-06: merge during demoMode drops local demo & demoTrial while keeping user records
+  const demoStore = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await demoStore.init();
+  await demoStore.putMeta({ demoMode: true, demoCleared: false });
+  await demoStore.put('tasks', { id: 't_demo', demo: true, trackId: 'assignment', title: 'サンプル', status: 'open' });
+  await demoStore.put('tasks', { id: 't_mine', trackId: 'assignment', title: '自分', status: 'open' });
+  await demoStore.put('sessions', { id: 's_trial', demoTrial: true, trackId: 'exam', dayKey: '2026-12-27' });
+  await demoStore.put('sessions', { id: 's_mine', trackId: 'exam', dayKey: '2026-12-27' });
+
+  await demoStore.importAll(
+    {
+      meta: { schemaVersion: 2, app: { name: 'つづくノート', version: '0.1.0' } },
+      tasks: [],
+      sessions: [],
+      unitProgress: [],
+      dayLogs: [],
+      todos: [],
+    },
+    'merge'
+  );
+  assert.deepEqual((await demoStore.list('tasks')).map((x) => x.id), ['t_mine']);
+  assert.deepEqual((await demoStore.list('sessions')).map((x) => x.id), ['s_mine']);
+
+  // IE-08: replace with v1 payload lacking todos clears todos cleanly
+  await store.put('todos', { id: 'td_old', title: '既存Todo', done: false });
+  await store.importAll(
+    {
+      meta: { schemaVersion: 1, app: { name: 'つづくノート', version: '0.1.0' } },
+      tasks: [],
+      sessions: [],
+      unitProgress: [],
+      dayLogs: [],
+    },
+    'replace'
+  );
+  assert.deepEqual(await store.list('todos'), []);
 });

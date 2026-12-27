@@ -33,7 +33,10 @@ export function applyReviewRating(currentProgress, rating, todayKey, { markCompl
     };
   }
 
-  if (rating === 1) {
+  const numericRating =
+    typeof rating === 'string' && rating.trim() !== '' ? Number(rating) : rating;
+
+  if (numericRating === 1) {
     return {
       status: 'reviewing',
       review: {
@@ -44,7 +47,7 @@ export function applyReviewRating(currentProgress, rating, todayKey, { markCompl
     };
   }
 
-  if (rating === 2) {
+  if (numericRating === 2) {
     const clampedStage = Math.max(0, Math.min(REVIEW_INTERVALS.length - 1, currentStage));
     return {
       status: 'reviewing',
@@ -56,7 +59,7 @@ export function applyReviewRating(currentProgress, rating, todayKey, { markCompl
     };
   }
 
-  if (rating === 3) {
+  if (numericRating === 3) {
     if (currentStage >= REVIEW_INTERVALS.length - 1) {
       return {
         status: 'mastered',

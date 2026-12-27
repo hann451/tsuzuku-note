@@ -412,8 +412,15 @@ function openEditSessionSheet({ session, store, pack, settings, onRefresh }) {
   });
 }
 
+function formatCompactHM(totalMinutes) {
+  const mins = Math.max(0, Math.floor(Number(totalMinutes) || 0));
+  const h = Math.floor(mins / 60);
+  const m = String(mins % 60).padStart(2, '0');
+  return `${h}:${m}`;
+}
+
 /**
- * Render Record tab screen (Design 1-6, 4-2).
+ * Render Record tab screen (Design 1-6, 4-2, UX §10).
  */
 export function renderRecordScreen(
   container,
@@ -463,7 +470,7 @@ export function renderRecordScreen(
   const primaryCol = document.createElement('div');
   primaryCol.className = 'record-primary';
 
-  // 1. Today's Total (Hero) + Stacked Bar + Text Legend + Week/Target + Streak
+  // 1. Today's Total (Hero) + Stacked Bar + Non-zero Legend + Stat Tiles (UX §10 R1-R4)
   const heroCard = document.createElement('section');
   heroCard.className = 'card record-hero-card';
 
@@ -472,7 +479,7 @@ export function renderRecordScreen(
   todayLbl.textContent = t('record.todayHeading');
 
   const bigTotal = document.createElement('div');
-  bigTotal.className = 't-title1 tabular record-hero-total';
+  bigTotal.className = 'tabular record-hero-total';
   bigTotal.textContent = todayHasSubMinuteOnly
     ? t('time.underOneMinute')
     : formatDurationJa(totals.totalMin);
@@ -492,61 +499,69 @@ export function renderRecordScreen(
     }
   }
 
-  // Text legend (direct text + track shapes)
-  const legend = document.createElement('div');
-  legend.className = 'summary-legend';
-  for (const trId of ['exam', 'research', 'assignment']) {
-    const item = document.createElement('span');
-    item.className = 'legend-item';
-    item.append(
-      createTrackShape(trId),
-      document.createTextNode(
-        `${resolveTrackLabel(trId, settings, pack)} ${formatDurationJa(totals.byTrack[trId] || 0)}`
-      )
-    );
-    legend.appendChild(item);
+  heroCard.append(todayLbl, bigTotal, bar);
+
+  // Text legend: omit 0-minute tracks; omit entire legend if all are 0 (UX §10 R2)
+  const nonZeroTracks = ['exam', 'research', 'assignment'].filter(
+    (trId) => (totals.byTrack[trId] || 0) > 0
+  );
+  if (nonZeroTracks.length > 0) {
+    const legend = document.createElement('div');
+    legend.className = 'summary-legend';
+    for (const trId of nonZeroTracks) {
+      const item = document.createElement('span');
+      item.className = 'legend-item';
+      item.append(
+        createTrackShape(trId),
+        document.createTextNode(
+          `${resolveTrackLabel(trId, settings, pack)} ${formatDurationJa(totals.byTrack[trId])}`
+        )
+      );
+      legend.appendChild(item);
+    }
+    heroCard.appendChild(legend);
   }
 
-  heroCard.append(todayLbl, bigTotal, bar, legend);
+  // Stat tiles: Streak, Month, optional Week target (UX §10 R3-R4)
+  const statsGrid = document.createElement('div');
+  statsGrid.className = 'record-stats';
 
-  // Weekly target line (ONLY when weekly target is configured)
+  function addStatTile(label, value) {
+    const tile = document.createElement('div');
+    tile.className = 'stat-tile';
+    const valEl = document.createElement('span');
+    valEl.className = 'stat-tile-value tabular';
+    valEl.textContent = value;
+    const lblEl = document.createElement('span');
+    lblEl.className = 'stat-tile-label';
+    lblEl.textContent = label;
+    tile.append(valEl, lblEl);
+    statsGrid.appendChild(tile);
+  }
+
+  addStatTile(
+    t('record.statStreak'),
+    streak.streakDays === 0 ? '—' : t('record.statDays', { days: streak.streakDays })
+  );
+  addStatTile(t('record.statMonth'), t('record.statDays', { days: monthDays }));
   if (weekly.hasTarget) {
-    const weekLine = document.createElement('p');
-    weekLine.className = 'record-stat-line tabular';
-    weekLine.textContent = t('record.weekSummary', {
-      actual: formatDurationJa(weekly.totalMin),
-      target: formatDurationJa(weekly.targetTotalMin),
-    });
-    heroCard.appendChild(weekLine);
+    addStatTile(
+      t('record.statWeek'),
+      `${formatCompactHM(weekly.totalMin)} / ${formatCompactHM(weekly.targetTotalMin)}`
+    );
   }
+  heroCard.appendChild(statsGrid);
 
-  // Streak line: hide "0日（うち最小ライン 0日）" when streak is 0 (P2-2)
-  const streakLine = document.createElement('p');
-  streakLine.className = 'record-stat-line tabular';
-  if (streak.streakDays === 0) {
-    streakLine.textContent =
-      monthDays > 0
-        ? t('record.streakEmptyWithMonth', { monthDays })
-        : t('record.streakEmpty');
-  } else {
-    streakLine.textContent = t('record.streakSummary', {
-      days: streak.streakDays,
-      minLineDays: streak.minLineDays,
-      monthDays,
-    });
+  if (streak.minLineDays > 0) {
+    const minNote = document.createElement('p');
+    minNote.className = 't-footnote tabular';
+    minNote.textContent = t('record.statMinLineNote', { days: streak.minLineDays });
+    heroCard.appendChild(minNote);
   }
-  heroCard.appendChild(streakLine);
 
   primaryCol.appendChild(heroCard);
 
-  // 2. Heatmap Card (12 weeks at 390px, 26 weeks at 820px+)
-  const hmCard = document.createElement('section');
-  hmCard.className = 'card';
-  const heatmapHandle = createHeatmap({ sessions, dayLogs, todayKey });
-  hmCard.appendChild(heatmapHandle.el);
-  primaryCol.appendChild(hmCard);
-
-  // 3. Action buttons: [日次ノート用にコピー] [記録を追加]
+  // 2. Action buttons ABOVE heatmap (UX §10 R5)
   const actionRow = document.createElement('div');
   actionRow.className = 'record-actions';
 
@@ -584,6 +599,13 @@ export function renderRecordScreen(
   actionRow.append(copyBtn, manualBtn);
   primaryCol.appendChild(actionRow);
 
+  // 3. Heatmap Card (12 weeks at 390px, 26 weeks at 820px+)
+  const hmCard = document.createElement('section');
+  hmCard.className = 'card';
+  const heatmapHandle = createHeatmap({ sessions, dayLogs, todayKey });
+  hmCard.appendChild(heatmapHandle.el);
+  primaryCol.appendChild(hmCard);
+
   // 4. Secondary column: Today's sessions (<details>)
   const sideCol = document.createElement('div');
   sideCol.className = 'record-side';
@@ -600,13 +622,13 @@ export function renderRecordScreen(
   details.appendChild(summary);
 
   if (todaySessions.length === 0) {
-    const emptyCard = document.createElement('div');
-    emptyCard.className = 'card';
+    const emptyRow = document.createElement('div');
+    emptyRow.className = 'section-empty-row';
     const p = document.createElement('p');
-    p.className = 't-subhead';
+    p.className = 'section-empty-text';
     p.textContent = t('record.noSessionsToday');
-    emptyCard.appendChild(p);
-    details.appendChild(emptyCard);
+    emptyRow.appendChild(p);
+    details.appendChild(emptyRow);
   } else {
     const ul = document.createElement('ul');
     ul.className = 'row-list';
@@ -658,7 +680,9 @@ export function renderRecordScreen(
 
       const meta = document.createElement('span');
       meta.className = 'row-meta tabular';
-      meta.textContent = formatSessionDurationJa(getSessionEffectiveMs(s));
+      const durSpan = document.createElement('span');
+      durSpan.textContent = formatSessionDurationJa(getSessionEffectiveMs(s));
+      meta.append(durSpan, createIcon('chevron-right', { size: 16, className: 'icon row-chevron' }));
       btn.appendChild(meta);
 
       const openEdit = () =>
@@ -674,11 +698,6 @@ export function renderRecordScreen(
     }
 
     details.appendChild(ul);
-    const hint = document.createElement('p');
-    hint.className = 't-footnote';
-    hint.style.marginTop = '8px';
-    hint.textContent = t('record.sessionRowHint');
-    details.appendChild(hint);
   }
 
   sideCol.appendChild(details);

@@ -94,9 +94,31 @@ function createSettingRow(labelText, controlEl, { hint = null } = {}) {
   return row;
 }
 
+function createLinkRow(labelText, valueText, onOpen, { unset = false } = {}) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'settings-row settings-row--link pressable';
+
+  const lbl = document.createElement('span');
+  lbl.className = 'settings-row-label';
+  lbl.textContent = labelText;
+  btn.appendChild(lbl);
+
+  if (valueText) {
+    const val = document.createElement('span');
+    val.className = `settings-row-value tabular${unset ? ' is-unset' : ''}`;
+    val.textContent = valueText;
+    btn.appendChild(val);
+  }
+
+  btn.appendChild(createIcon('chevron-right', { size: 16, className: 'icon row-chevron' }));
+  btn.addEventListener('click', onOpen);
+  return btn;
+}
+
 function createFieldRow(id, labelText, inputEl, { hint = null } = {}) {
   const row = document.createElement('div');
-  row.className = 'settings-field-row';
+  row.className = 'field';
   const lbl = document.createElement('label');
   lbl.className = 'field-label';
   lbl.htmlFor = id;
@@ -111,7 +133,7 @@ function createFieldRow(id, labelText, inputEl, { hint = null } = {}) {
   return row;
 }
 
-function formatExportTimestamp(iso, dayStartHour) {
+function formatExportTimestamp(iso) {
   if (!iso) return t('settings.lastExportNever');
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return t('settings.lastExportNever');
@@ -122,8 +144,8 @@ function formatExportTimestamp(iso, dayStartHour) {
 }
 
 /**
- * Render Settings & Data Import/Export tab (Design 1-7, 4-2).
- * Left-aligned max-width 640px on iPad.
+ * Render Settings & Data Import/Export tab (Design 1-7, 4-2, UX §11).
+ * Progressive disclosure: compact summary rows that open sheets for editing.
  */
 export function renderSettingsScreen(
   container,
@@ -131,8 +153,6 @@ export function renderSettingsScreen(
     store,
     pack,
     isCustomPack = false,
-    swUpdateAvailable = false,
-    onApplySwUpdate = null,
     onPackChanged,
     onThemeChanged,
     onNavigate,
@@ -170,246 +190,269 @@ export function renderSettingsScreen(
     await patchSettings({ [sectionKey]: merged }, opts);
   }
 
-  // 1. 試験 (Exam)
+  // 1. 学習 (Learning: Exam name, Exam date, Min line, Weekly targets — UX §11 #1)
   {
-    const { sec, card } = createGroup(t('settings.groupExam'));
+    const { sec, card } = createGroup(t('settings.groupLearning'));
     const examTrack = (settings.tracks || []).find((tr) => tr.id === 'exam');
+    const examNameValue =
+      examTrack?.label || pack?.shortName || pack?.examName || t('settings.weeklyTargetPlaceholder');
 
-    const examNameInput = document.createElement('input');
-    examNameInput.id = 'set-exam-name';
-    examNameInput.type = 'text';
-    examNameInput.className = 'text-input';
-    examNameInput.placeholder = pack?.shortName || pack?.examName || t('settings.examNamePlaceholder');
-    examNameInput.value = examTrack?.label || '';
-    examNameInput.addEventListener('change', async () => {
-      const latestTracks = store.snapshot().settings?.tracks || [];
-      const tracks = latestTracks.map((tr) =>
-        tr.id === 'exam' ? { ...tr, label: examNameInput.value.trim() } : tr
-      );
-      await patchSettings({ tracks }, { refresh: true, toast: true });
-    });
-    card.appendChild(createFieldRow('set-exam-name', t('settings.examName'), examNameInput));
-
-    const examDateRow = document.createElement('div');
-    examDateRow.className = 'input-inline-row';
-    const examDateInput = document.createElement('input');
-    examDateInput.id = 'set-exam-date';
-    examDateInput.type = 'date';
-    examDateInput.className = 'text-input';
-    examDateInput.value = settings.examDate || '';
-    examDateInput.addEventListener('change', async () => {
-      await patchSettings({ examDate: examDateInput.value || null }, { refresh: true, toast: true });
-    });
-    const clearDateBtn = document.createElement('button');
-    clearDateBtn.type = 'button';
-    clearDateBtn.className = 'btn btn-secondary btn-sm pressable';
-    clearDateBtn.textContent = t('settings.examDateClear');
-    clearDateBtn.addEventListener('click', async () => {
-      examDateInput.value = '';
-      await patchSettings({ examDate: null }, { refresh: true, toast: true });
-    });
-    examDateRow.append(examDateInput, clearDateBtn);
-    card.appendChild(createFieldRow('set-exam-date', t('settings.examDate'), examDateRow));
-
-    const minLabelInput = document.createElement('input');
-    minLabelInput.id = 'set-minline-label';
-    minLabelInput.type = 'text';
-    minLabelInput.className = 'text-input';
-    minLabelInput.placeholder = pack?.defaultMinLine?.label || t('defaults.minLineLabel');
-    minLabelInput.value = settings.minLine?.label || '';
-    minLabelInput.addEventListener('change', async () => {
-      await patchNestedSetting(
-        'minLine',
-        { label: minLabelInput.value.trim() || null },
-        { refresh: false, toast: true }
-      );
-    });
-    card.appendChild(createFieldRow('set-minline-label', t('settings.minLineLabel'), minLabelInput));
-
-    const minMinsInput = document.createElement('input');
-    minMinsInput.id = 'set-minline-mins';
-    minMinsInput.type = 'number';
-    minMinsInput.inputMode = 'numeric';
-    minMinsInput.min = '1';
-    minMinsInput.max = '120';
-    minMinsInput.className = 'text-input tabular';
-    minMinsInput.value = String(
-      settings.minLine?.minutes ?? pack?.defaultMinLine?.minutes ?? t('defaults.minLineMinutes')
+    // Exam Name ›
+    card.appendChild(
+      createLinkRow(
+        t('settings.examName'),
+        examNameValue,
+        () => {
+          let dirty = false;
+          openSheet({
+            title: t('settings.examName'),
+            onClose: () => {
+              if (dirty) onRefresh();
+            },
+            content: () => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '16px';
+              const examNameInput = document.createElement('input');
+              examNameInput.id = 'set-exam-name';
+              examNameInput.type = 'text';
+              examNameInput.className = 'text-input';
+              examNameInput.placeholder =
+                pack?.shortName || pack?.examName || t('settings.examNamePlaceholder');
+              examNameInput.value = examTrack?.label || '';
+              examNameInput.addEventListener('change', async () => {
+                dirty = true;
+                const latestTracks = store.snapshot().settings?.tracks || [];
+                const tracks = latestTracks.map((tr) =>
+                  tr.id === 'exam' ? { ...tr, label: examNameInput.value.trim() } : tr
+                );
+                await patchSettings({ tracks }, { refresh: false, toast: true });
+              });
+              col.appendChild(createFieldRow('set-exam-name', t('settings.examName'), examNameInput));
+              return col;
+            },
+          });
+        },
+        { unset: !examTrack?.label }
+      )
     );
-    minMinsInput.addEventListener('change', async () => {
-      const v = Math.max(1, Math.floor(parseInt(minMinsInput.value, 10) || 5));
-      minMinsInput.value = String(v);
-      await patchNestedSetting('minLine', { minutes: v }, { refresh: false, toast: true });
-    });
-    card.appendChild(createFieldRow('set-minline-mins', t('settings.minLineMinutes'), minMinsInput));
 
-    const minUrlInput = document.createElement('input');
-    minUrlInput.id = 'set-minline-url';
-    minUrlInput.type = 'url';
-    minUrlInput.className = 'text-input';
-    minUrlInput.placeholder =
-      sanitizeAllowedHref(pack?.defaultMinLine?.url) ||
-      sanitizeHttpsHref(pack?.defaultLinks?.quizBase) ||
-      t('settings.minLineUrlPlaceholder');
-    minUrlInput.value = settings.minLine?.url || '';
-    minUrlInput.addEventListener('change', async () => {
-      const raw = minUrlInput.value.trim();
-      if (!raw) {
-        minUrlInput.value = '';
-        await patchNestedSetting('minLine', { url: null }, { refresh: false, toast: true });
-        return;
-      }
-      const safeUrl = sanitizeAllowedHref(raw);
-      if (!safeUrl) {
-        showToast(t('settings.toastInvalidUrl'));
-        return;
-      }
-      minUrlInput.value = safeUrl;
-      await patchNestedSetting('minLine', { url: safeUrl }, { refresh: false, toast: true });
-    });
-    card.appendChild(createFieldRow('set-minline-url', t('settings.minLineUrl'), minUrlInput));
+    // Exam Date ›
+    card.appendChild(
+      createLinkRow(
+        t('settings.examDate'),
+        settings.examDate || t('settings.weeklyTargetPlaceholder'),
+        () => {
+          let dirty = false;
+          openSheet({
+            title: t('settings.examDate'),
+            onClose: () => {
+              if (dirty) onRefresh();
+            },
+            content: () => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '16px';
+              const examDateRow = document.createElement('div');
+              examDateRow.className = 'input-inline-row';
+              const examDateInput = document.createElement('input');
+              examDateInput.id = 'set-exam-date';
+              examDateInput.type = 'date';
+              examDateInput.className = 'text-input';
+              examDateInput.value = settings.examDate || '';
+              examDateInput.addEventListener('change', async () => {
+                dirty = true;
+                await patchSettings(
+                  { examDate: examDateInput.value || null },
+                  { refresh: false, toast: true }
+                );
+              });
+              const clearDateBtn = document.createElement('button');
+              clearDateBtn.type = 'button';
+              clearDateBtn.className = 'btn btn-secondary btn-sm pressable';
+              clearDateBtn.textContent = t('settings.examDateClear');
+              clearDateBtn.addEventListener('click', async () => {
+                dirty = true;
+                examDateInput.value = '';
+                await patchSettings({ examDate: null }, { refresh: false, toast: true });
+              });
+              examDateRow.append(examDateInput, clearDateBtn);
+              col.appendChild(createFieldRow('set-exam-date', t('settings.examDate'), examDateRow));
+              return col;
+            },
+          });
+        },
+        { unset: !settings.examDate }
+      )
+    );
 
-    page.appendChild(sec);
-  }
+    // Min Line ›
+    const minLabel =
+      settings.minLine?.label || pack?.defaultMinLine?.label || t('defaults.minLineLabel');
+    const minMinutes =
+      settings.minLine?.minutes ?? pack?.defaultMinLine?.minutes ?? t('defaults.minLineMinutes');
+    card.appendChild(
+      createLinkRow(
+        t('settings.minLineTitle'),
+        t('settings.minLineSummary', { label: minLabel, minutes: minMinutes }),
+        () => {
+          let dirty = false;
+          openSheet({
+            title: t('settings.minLineTitle'),
+            onClose: () => {
+              if (dirty) onRefresh();
+            },
+            content: () => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '16px';
 
-  // 2. 週の目安時間 (Weekly Targets per Track)
-  // Note: settings.slotQuota is intentionally preserved in storage without UI exposure
-  // after replacing the mixed 5-item list with per-section limits.
-  {
-    const { sec, card } = createGroup(t('settings.groupWeeklyTarget'));
-    const wt = settings.weeklyTargetMin || {};
+              const minLabelInput = document.createElement('input');
+              minLabelInput.id = 'set-minline-label';
+              minLabelInput.type = 'text';
+              minLabelInput.className = 'text-input';
+              minLabelInput.placeholder = pack?.defaultMinLine?.label || t('defaults.minLineLabel');
+              minLabelInput.value = settings.minLine?.label || '';
+              minLabelInput.addEventListener('change', async () => {
+                dirty = true;
+                await patchNestedSetting(
+                  'minLine',
+                  { label: minLabelInput.value.trim() || null },
+                  { refresh: false, toast: true }
+                );
+              });
+              col.appendChild(
+                createFieldRow('set-minline-label', t('settings.minLineLabel'), minLabelInput)
+              );
 
-    for (const trId of ['exam', 'research', 'assignment']) {
-      const inp = document.createElement('input');
-      inp.id = `set-wt-${trId}`;
-      inp.type = 'number';
-      inp.inputMode = 'numeric';
-      inp.min = '0';
-      inp.max = '10080';
-      inp.className = 'text-input tabular';
-      inp.placeholder = t('settings.weeklyTargetPlaceholder');
-      inp.value = wt[trId] != null ? String(wt[trId]) : '';
-      inp.addEventListener('change', async () => {
-        const raw = inp.value.trim();
-        const val = raw === '' ? null : Math.max(0, Math.floor(parseInt(raw, 10) || 0));
-        const normalized = val && val > 0 ? val : null;
-        inp.value = normalized != null ? String(normalized) : '';
-        await patchNestedSetting(
-          'weeklyTargetMin',
-          { [trId]: normalized },
-          { refresh: false, toast: true }
-        );
-      });
-      card.appendChild(
-        createFieldRow(
-          `set-wt-${trId}`,
-          resolveTrackLabel(trId, settings, pack),
-          inp
-        )
-      );
-    }
+              const minMinsInput = document.createElement('input');
+              minMinsInput.id = 'set-minline-mins';
+              minMinsInput.type = 'number';
+              minMinsInput.inputMode = 'numeric';
+              minMinsInput.min = '1';
+              minMinsInput.max = '120';
+              minMinsInput.className = 'text-input tabular';
+              minMinsInput.value = String(minMinutes);
+              minMinsInput.addEventListener('change', async () => {
+                dirty = true;
+                const v = Math.max(1, Math.floor(parseInt(minMinsInput.value, 10) || 5));
+                minMinsInput.value = String(v);
+                await patchNestedSetting('minLine', { minutes: v }, { refresh: false, toast: true });
+              });
+              col.appendChild(
+                createFieldRow('set-minline-mins', t('settings.minLineMinutes'), minMinsInput)
+              );
 
-    const hint = document.createElement('p');
-    hint.className = 't-footnote settings-card-footnote';
-    hint.textContent = t('settings.weeklyTargetHint');
-    card.appendChild(hint);
+              const minUrlInput = document.createElement('input');
+              minUrlInput.id = 'set-minline-url';
+              minUrlInput.type = 'url';
+              minUrlInput.className = 'text-input';
+              minUrlInput.placeholder =
+                sanitizeAllowedHref(pack?.defaultMinLine?.url) ||
+                sanitizeHttpsHref(pack?.defaultLinks?.quizBase) ||
+                t('settings.minLineUrlPlaceholder');
+              minUrlInput.value = settings.minLine?.url || '';
+              minUrlInput.addEventListener('change', async () => {
+                const raw = minUrlInput.value.trim();
+                if (!raw) {
+                  dirty = true;
+                  minUrlInput.value = '';
+                  await patchNestedSetting('minLine', { url: null }, { refresh: false, toast: true });
+                  return;
+                }
+                const safeUrl = sanitizeAllowedHref(raw);
+                if (!safeUrl) {
+                  showToast(t('settings.toastInvalidUrl'));
+                  return;
+                }
+                dirty = true;
+                minUrlInput.value = safeUrl;
+                await patchNestedSetting('minLine', { url: safeUrl }, { refresh: false, toast: true });
+              });
+              col.appendChild(
+                createFieldRow('set-minline-url', t('settings.minLineUrl'), minUrlInput)
+              );
 
-    page.appendChild(sec);
-  }
-
-  // 4. リンク先 (Links)
-  {
-    const { sec, card } = createGroup(t('settings.groupLinks'));
-    const links = settings.links || {};
-    const packDefaultQuiz = sanitizeHttpsHref(pack?.defaultLinks?.quizBase);
-    const packDefaultGuide = sanitizeHttpsHref(pack?.defaultLinks?.guideBase);
-
-    const fields = [
-      {
-        key: 'quizBase',
-        id: 'set-link-quiz',
-        label: t('settings.quizBase'),
-        type: 'url',
-        ph: packDefaultQuiz || t('settings.urlPlaceholder'),
-        hint: packDefaultQuiz ? t('settings.linkDefaultValue', { url: packDefaultQuiz }) : null,
-      },
-      {
-        key: 'guideBase',
-        id: 'set-link-guide',
-        label: t('settings.guideBase'),
-        type: 'url',
-        ph: packDefaultGuide || t('settings.urlPlaceholder'),
-        hint: packDefaultGuide ? t('settings.linkDefaultValue', { url: packDefaultGuide }) : null,
-      },
-      {
-        key: 'obsidianVault',
-        id: 'set-link-vault',
-        label: t('settings.obsidianVault'),
-        type: 'text',
-        ph: t('settings.obsidianVaultPlaceholder'),
-        hint: null,
-      },
-    ];
-
-    for (const f of fields) {
-      const inp = document.createElement('input');
-      inp.id = f.id;
-      inp.type = f.type;
-      inp.className = 'text-input';
-      inp.placeholder = f.ph;
-      inp.value = links[f.key] || '';
-      inp.addEventListener('change', async () => {
-        const raw = inp.value.trim();
-        if (f.type === 'url') {
-          if (!raw) {
-            inp.value = '';
-            await patchNestedSetting('links', { [f.key]: null }, { refresh: false, toast: true });
-            return;
-          }
-          const safeUrl = sanitizeAllowedHref(raw);
-          if (!safeUrl) {
-            showToast(t('settings.toastInvalidUrl'));
-            return;
-          }
-          inp.value = safeUrl;
-          await patchNestedSetting('links', { [f.key]: safeUrl }, { refresh: false, toast: true });
-          return;
+              return col;
+            },
+          });
         }
-        const val = raw || null;
-        await patchNestedSetting('links', { [f.key]: val }, { refresh: false, toast: true });
-      });
-      card.appendChild(createFieldRow(f.id, f.label, inp, { hint: f.hint }));
-    }
+      )
+    );
 
-    const linksHint = document.createElement('p');
-    linksHint.className = 't-footnote settings-card-footnote';
-    linksHint.textContent = t('settings.linksDefaultHint');
-    card.appendChild(linksHint);
+    // Weekly Target ›
+    const wt = settings.weeklyTargetMin || {};
+    const wtSum = ['exam', 'research', 'assignment'].reduce(
+      (acc, k) => acc + (Number(wt[k]) > 0 ? Number(wt[k]) : 0),
+      0
+    );
+    card.appendChild(
+      createLinkRow(
+        t('settings.weeklyTargetTitle'),
+        wtSum > 0
+          ? t('settings.weeklyTargetTotalSummary', { minutes: wtSum })
+          : t('settings.weeklyTargetPlaceholder'),
+        () => {
+          let dirty = false;
+          openSheet({
+            title: t('settings.groupWeeklyTarget'),
+            onClose: () => {
+              if (dirty) onRefresh();
+            },
+            content: () => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '16px';
+              const curWt = store.snapshot().settings?.weeklyTargetMin || {};
+
+              for (const trId of ['exam', 'research', 'assignment']) {
+                const inp = document.createElement('input');
+                inp.id = `set-wt-${trId}`;
+                inp.type = 'number';
+                inp.inputMode = 'numeric';
+                inp.min = '0';
+                inp.max = '10080';
+                inp.className = 'text-input tabular';
+                inp.placeholder = t('settings.weeklyTargetPlaceholder');
+                inp.value = curWt[trId] != null ? String(curWt[trId]) : '';
+                inp.addEventListener('change', async () => {
+                  dirty = true;
+                  const raw = inp.value.trim();
+                  const val = raw === '' ? null : Math.max(0, Math.floor(parseInt(raw, 10) || 0));
+                  const normalized = val && val > 0 ? val : null;
+                  inp.value = normalized != null ? String(normalized) : '';
+                  await patchNestedSetting(
+                    'weeklyTargetMin',
+                    { [trId]: normalized },
+                    { refresh: false, toast: true }
+                  );
+                });
+                col.appendChild(
+                  createFieldRow(`set-wt-${trId}`, resolveTrackLabel(trId, settings, pack), inp)
+                );
+              }
+
+              const hint = document.createElement('p');
+              hint.className = 't-footnote';
+              hint.textContent = t('settings.weeklyTargetHint');
+              col.appendChild(hint);
+              return col;
+            },
+          });
+        },
+        { unset: wtSum === 0 }
+      )
+    );
 
     page.appendChild(sec);
   }
 
-  // 5. セッション (Session)
+  // 2. セッション (Session: 2 inline switches + compact staleMin + compact dayStartHour — UX §11 #2)
   {
     const { sec, card } = createGroup(t('settings.groupSession'));
     const sess = settings.session || { staleMin: 120, autoClockOnLandscape: true };
 
-    const staleInput = document.createElement('input');
-    staleInput.id = 'set-stale-min';
-    staleInput.type = 'number';
-    staleInput.inputMode = 'numeric';
-    staleInput.min = '10';
-    staleInput.max = '480';
-    staleInput.className = 'text-input tabular';
-    staleInput.value = String(sess.staleMin ?? 120);
-    staleInput.addEventListener('change', async () => {
-      const v = Math.max(10, Math.floor(parseInt(staleInput.value, 10) || 120));
-      staleInput.value = String(v);
-      await patchNestedSetting('session', { staleMin: v }, { refresh: false, toast: true });
-    });
-    card.appendChild(createFieldRow('set-stale-min', t('settings.staleMin'), staleInput));
-
-    // Switch for autoClockOnLandscape (role="switch" per app-ui-design)
+    // Switch for autoClockOnLandscape
     const autoClockOn = sess.autoClockOnLandscape !== false;
     const switchBtn = document.createElement('button');
     switchBtn.type = 'button';
@@ -423,11 +466,13 @@ export function renderSettingsScreen(
     switchBtn.addEventListener('click', async () => {
       const latestSess = store.snapshot().settings?.session || {};
       const next = !(latestSess.autoClockOnLandscape !== false);
-      await patchNestedSetting('session', { autoClockOnLandscape: next }, { refresh: true });
+      switchBtn.classList.toggle('is-on', next);
+      switchBtn.setAttribute('aria-checked', next ? 'true' : 'false');
+      await patchNestedSetting('session', { autoClockOnLandscape: next }, { refresh: false });
     });
     card.appendChild(createSettingRow(t('settings.autoClock'), switchBtn));
 
-    // Switch for keepScreenAwake during normal session (P2-5)
+    // Switch for keepScreenAwake
     const keepAwakeOn = Boolean(sess.keepScreenAwake);
     const awakeSwitchBtn = document.createElement('button');
     awakeSwitchBtn.type = 'button';
@@ -441,14 +486,34 @@ export function renderSettingsScreen(
     awakeSwitchBtn.addEventListener('click', async () => {
       const latestSess = store.snapshot().settings?.session || {};
       const next = !Boolean(latestSess.keepScreenAwake);
-      await patchNestedSetting('session', { keepScreenAwake: next }, { refresh: true });
+      awakeSwitchBtn.classList.toggle('is-on', next);
+      awakeSwitchBtn.setAttribute('aria-checked', next ? 'true' : 'false');
+      await patchNestedSetting('session', { keepScreenAwake: next }, { refresh: false });
     });
     card.appendChild(createSettingRow(t('settings.keepScreenAwake'), awakeSwitchBtn));
 
-    // dayStartHour select (0:00..6:00)
+    // Compact staleMin input
+    const staleInput = document.createElement('input');
+    staleInput.id = 'set-stale-min';
+    staleInput.type = 'number';
+    staleInput.inputMode = 'numeric';
+    staleInput.min = '10';
+    staleInput.max = '480';
+    staleInput.className = 'text-input text-input--compact tabular';
+    staleInput.setAttribute('aria-label', t('settings.staleMin'));
+    staleInput.value = String(sess.staleMin ?? 120);
+    staleInput.addEventListener('change', async () => {
+      const v = Math.max(10, Math.floor(parseInt(staleInput.value, 10) || 120));
+      staleInput.value = String(v);
+      await patchNestedSetting('session', { staleMin: v }, { refresh: false, toast: true });
+    });
+    card.appendChild(createSettingRow(t('settings.staleMin'), staleInput));
+
+    // Compact dayStartHour select (0:00..6:00)
     const hourSelect = document.createElement('select');
     hourSelect.id = 'set-day-start';
-    hourSelect.className = 'text-input settings-select tabular';
+    hourSelect.className = 'text-input text-input--compact settings-select tabular';
+    hourSelect.setAttribute('aria-label', t('settings.dayStartHour'));
     for (let h = 0; h <= 6; h += 1) {
       const opt = document.createElement('option');
       opt.value = String(h);
@@ -460,12 +525,35 @@ export function renderSettingsScreen(
       const v = Math.max(0, Math.min(6, parseInt(hourSelect.value, 10) || 0));
       await patchSettings({ dayStartHour: v }, { refresh: true, toast: true });
     });
-    card.appendChild(createFieldRow('set-day-start', t('settings.dayStartHour'), hourSelect));
+    card.appendChild(createSettingRow(t('settings.dayStartHour'), hourSelect));
 
     page.appendChild(sec);
   }
 
-  // 6. データ (Data Export/Import, Unexported Count Notice, Persistence, Home Screen Guidance)
+  // 3. 表示 (Display: Theme segmented control — UX §11 #3)
+  {
+    const { sec, card } = createGroup(t('settings.groupDisplay'));
+    const segWrap = document.createElement('div');
+    segWrap.className = 'settings-field-row';
+    const seg = createSegmented({
+      ariaLabel: t('settings.themeLabel'),
+      value: settings.theme || 'system',
+      options: [
+        { value: 'system', label: t('kit.themeSystem') },
+        { value: 'light', label: t('kit.themeLight') },
+        { value: 'dark', label: t('kit.themeDark') },
+      ],
+      onChange: async (theme) => {
+        await store.putSettings({ theme });
+        if (onThemeChanged) onThemeChanged(theme);
+      },
+    });
+    segWrap.appendChild(seg.el);
+    card.appendChild(segWrap);
+    page.appendChild(sec);
+  }
+
+  // 4. データ (Data Export/Import, Last export, Import ›, Undo, Storage details — UX §11 #4)
   {
     const { sec, card } = createGroup(t('settings.groupData'));
 
@@ -532,7 +620,7 @@ export function renderSettingsScreen(
       fileDate.className = 'import-summary-line tabular';
       fileDate.textContent = t('settings.importSummaryExportedAt', {
         date: incomingSummary.exportedAt
-          ? formatExportTimestamp(incomingSummary.exportedAt, settings.dayStartHour ?? 4)
+          ? formatExportTimestamp(incomingSummary.exportedAt)
           : t('settings.importSummaryUnknownDate'),
       });
       const fileCounts = document.createElement('p');
@@ -614,7 +702,7 @@ export function renderSettingsScreen(
 
             const confirmReplaceBtn = document.createElement('button');
             confirmReplaceBtn.type = 'button';
-            confirmReplaceBtn.className = 'btn btn-danger btn-lg pressable';
+            confirmReplaceBtn.className = 'btn btn-danger btn-danger--solid btn-lg pressable';
             confirmReplaceBtn.textContent = t('settings.importReplaceConfirmBtn');
             confirmReplaceBtn.addEventListener('click', () =>
               executeImport('replace', closeConfirm)
@@ -758,6 +846,57 @@ export function renderSettingsScreen(
       });
     }
 
+    // Hidden file input for import
+    const importFileInput = document.createElement('input');
+    importFileInput.type = 'file';
+    importFileInput.accept = '.json,application/json';
+    importFileInput.className = 'sr-only';
+    importFileInput.setAttribute('aria-label', t('settings.importBtn'));
+    importFileInput.addEventListener('change', async () => {
+      const file = importFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        openImportFlow(text);
+      } catch (err) {
+        showToast(t('settings.toastImportError', { message: err?.message || 'JSON' }));
+      }
+    });
+
+    function openImportOptionsSheet() {
+      openSheet({
+        title: t('settings.importOpen'),
+        content: ({ close }) => {
+          const col = document.createElement('div');
+          col.className = 'sheet-actions-col';
+          col.style.gap = '10px';
+
+          const fileBtn = document.createElement('button');
+          fileBtn.type = 'button';
+          fileBtn.className = 'btn btn-primary btn-lg pressable';
+          fileBtn.textContent = t('settings.importBtn');
+          fileBtn.addEventListener('click', () => {
+            close('file');
+            importFileInput.value = '';
+            importFileInput.click();
+          });
+
+          const pasteBtn = document.createElement('button');
+          pasteBtn.type = 'button';
+          pasteBtn.className = 'btn btn-secondary btn-lg pressable';
+          pasteBtn.textContent = t('settings.importPasteBtn');
+          pasteBtn.addEventListener('click', () => {
+            close('paste');
+            openPasteImportSheet();
+          });
+
+          col.append(fileBtn, pasteBtn);
+          return col;
+        },
+      });
+    }
+
+    // Unexported warning (only when applicable)
     if (unexportedCount >= UNEXPORTED_SESSION_WARN_THRESHOLD) {
       const warnBar = document.createElement('div');
       warnBar.className = 'backup-notice-row tabular';
@@ -777,68 +916,36 @@ export function renderSettingsScreen(
       card.appendChild(warnBar);
     }
 
-    if (!isStandaloneMode()) {
-      const hintRow = document.createElement('p');
-      hintRow.className = 't-footnote settings-data-hint';
-      hintRow.textContent = t('today.homeScreenHint');
-      card.appendChild(hintRow);
-    }
-
-    const dataActions = document.createElement('div');
-    dataActions.className = 'settings-data-actions';
-
+    // [書き出す] primary full-width
+    const exportWrap = document.createElement('div');
+    exportWrap.className = 'settings-export-wrap';
     const exportBtn = document.createElement('button');
     exportBtn.type = 'button';
-    exportBtn.className = 'btn btn-primary pressable';
+    exportBtn.className = 'btn btn-primary btn-lg pressable';
     exportBtn.textContent = t('settings.exportBtn');
     exportBtn.addEventListener('click', handleExportClick);
+    exportWrap.append(exportBtn, importFileInput);
+    card.appendChild(exportWrap);
 
-    const importFileInput = document.createElement('input');
-    importFileInput.type = 'file';
-    importFileInput.accept = '.json,application/json';
-    importFileInput.className = 'sr-only';
-    importFileInput.setAttribute('aria-label', t('settings.importBtn'));
+    // 最終書き出し日
+    const lastExpVal = document.createElement('span');
+    lastExpVal.className = 't-subhead tabular';
+    lastExpVal.textContent = formatExportTimestamp(settings.lastExportAt);
+    card.appendChild(createSettingRow(t('settings.lastExportLabel'), lastExpVal));
 
-    const importBtn = document.createElement('button');
-    importBtn.type = 'button';
-    importBtn.className = 'btn btn-secondary pressable';
-    importBtn.textContent = t('settings.importBtn');
-    importBtn.addEventListener('click', () => {
-      importFileInput.value = '';
-      importFileInput.click();
-    });
+    // 読み込む › (opens sheet with File & Paste options)
+    card.appendChild(createLinkRow(t('settings.importOpen'), '', openImportOptionsSheet));
 
-    const pasteImportBtn = document.createElement('button');
-    pasteImportBtn.type = 'button';
-    pasteImportBtn.className = 'btn btn-secondary pressable';
-    pasteImportBtn.textContent = t('settings.importPasteBtn');
-    pasteImportBtn.addEventListener('click', openPasteImportSheet);
-
-    importFileInput.addEventListener('change', async () => {
-      const file = importFileInput.files?.[0];
-      if (!file) return;
-      try {
-        const text = await file.text();
-        openImportFlow(text);
-      } catch (err) {
-        showToast(t('settings.toastImportError', { message: err?.message || 'JSON' }));
-      }
-    });
-
-    dataActions.append(exportBtn, importBtn, pasteImportBtn, importFileInput);
-    card.appendChild(dataActions);
-
+    // Pre-import undo row (when applicable)
     const preImportBackup = store.getPreImportBackup ? store.getPreImportBackup() : null;
     if (preImportBackup) {
-      const savedDateLabel = formatExportTimestamp(
-        preImportBackup.savedAt,
-        settings.dayStartHour ?? 4
-      );
+      const savedDateLabel = formatExportTimestamp(preImportBackup.savedAt);
       const undoWrap = document.createElement('div');
       undoWrap.className = 'settings-field-row';
 
       const undoBtnRow = document.createElement('div');
       undoBtnRow.className = 'settings-data-actions';
+      undoBtnRow.style.padding = '0';
 
       const undoImportBtn = document.createElement('button');
       undoImportBtn.type = 'button';
@@ -859,6 +966,7 @@ export function renderSettingsScreen(
           title: t('settings.importUndoTitle'),
           body: bodyText,
           confirmLabel: t('settings.importUndoConfirm'),
+          tone: 'danger',
           onConfirm: runUndoPreImportBackup,
         });
       });
@@ -884,23 +992,150 @@ export function renderSettingsScreen(
       card.appendChild(undoWrap);
     }
 
-    const lastExpVal = document.createElement('span');
-    lastExpVal.className = 't-subhead tabular';
-    lastExpVal.textContent = formatExportTimestamp(settings.lastExportAt, settings.dayStartHour ?? 4);
-    card.appendChild(createSettingRow(t('settings.lastExportLabel'), lastExpVal));
+    // <details> 保存のしくみ: persistence status + home screen guidance (UX §11 #4, Swarm guard #1)
+    const storageDetails = document.createElement('details');
+    storageDetails.className = 'collapse-details settings-details';
+    const storageSummary = document.createElement('summary');
+    storageSummary.className = 'collapse-summary pressable';
+    storageSummary.textContent = t('settings.storageDetails');
+    storageDetails.appendChild(storageSummary);
 
+    const detailsBody = document.createElement('div');
+    detailsBody.className = 'settings-details-body';
+
+    const persistRow = document.createElement('div');
+    persistRow.className = 'settings-details-row';
+    const persistLbl = document.createElement('span');
+    persistLbl.className = 't-subhead';
+    persistLbl.textContent = t('settings.persistLabel');
     const persistStatus = store.getPersistenceStatus();
     const persistVal = document.createElement('span');
     persistVal.className = 't-subhead';
+    persistVal.style.color = 'var(--ink)';
     if (persistStatus === true) persistVal.textContent = t('settings.persistGranted');
     else if (persistStatus === false) persistVal.textContent = t('settings.persistStandard');
     else persistVal.textContent = t('settings.persistUnsupported');
-    card.appendChild(createSettingRow(t('settings.persistLabel'), persistVal));
+    persistRow.append(persistLbl, persistVal);
+    detailsBody.appendChild(persistRow);
+
+    if (!isStandaloneMode()) {
+      const hintRow = document.createElement('p');
+      hintRow.className = 't-footnote';
+      hintRow.textContent = t('today.homeScreenHint');
+      detailsBody.appendChild(hintRow);
+    }
+
+    storageDetails.appendChild(detailsBody);
+    card.appendChild(storageDetails);
 
     page.appendChild(sec);
   }
 
-  // 7. コンテンツ (Content Pack)
+  // 5. リンク先 (Links: single summary row opening sheet with 3 fields — UX §11 #5)
+  {
+    const { sec, card } = createGroup(t('settings.groupLinks'));
+    const links = settings.links || {};
+    const setCount = ['quizBase', 'guideBase', 'obsidianVault'].filter((k) => Boolean(links[k])).length;
+
+    card.appendChild(
+      createLinkRow(
+        t('settings.groupLinks'),
+        t('settings.linksSummary', { set: setCount, total: 3 }),
+        () => {
+          let dirty = false;
+          openSheet({
+            title: t('settings.groupLinks'),
+            onClose: () => {
+              if (dirty) onRefresh();
+            },
+            content: () => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '16px';
+
+              const curLinks = store.snapshot().settings?.links || {};
+              const packDefaultQuiz = sanitizeHttpsHref(pack?.defaultLinks?.quizBase);
+              const packDefaultGuide = sanitizeHttpsHref(pack?.defaultLinks?.guideBase);
+
+              const fields = [
+                {
+                  key: 'quizBase',
+                  id: 'set-link-quiz',
+                  label: t('settings.quizBase'),
+                  type: 'url',
+                  ph: packDefaultQuiz || t('settings.urlPlaceholder'),
+                  hint: packDefaultQuiz ? t('settings.linkDefaultValue', { url: packDefaultQuiz }) : null,
+                },
+                {
+                  key: 'guideBase',
+                  id: 'set-link-guide',
+                  label: t('settings.guideBase'),
+                  type: 'url',
+                  ph: packDefaultGuide || t('settings.urlPlaceholder'),
+                  hint: packDefaultGuide
+                    ? t('settings.linkDefaultValue', { url: packDefaultGuide })
+                    : null,
+                },
+                {
+                  key: 'obsidianVault',
+                  id: 'set-link-vault',
+                  label: t('settings.obsidianVault'),
+                  type: 'text',
+                  ph: t('settings.obsidianVaultPlaceholder'),
+                  hint: null,
+                },
+              ];
+
+              for (const f of fields) {
+                const inp = document.createElement('input');
+                inp.id = f.id;
+                inp.type = f.type;
+                inp.className = 'text-input';
+                inp.placeholder = f.ph;
+                inp.value = curLinks[f.key] || '';
+                inp.addEventListener('change', async () => {
+                  const raw = inp.value.trim();
+                  if (f.type === 'url') {
+                    if (!raw) {
+                      dirty = true;
+                      inp.value = '';
+                      await patchNestedSetting('links', { [f.key]: null }, { refresh: false, toast: true });
+                      return;
+                    }
+                    const safeUrl = sanitizeAllowedHref(raw);
+                    if (!safeUrl) {
+                      showToast(t('settings.toastInvalidUrl'));
+                      return;
+                    }
+                    dirty = true;
+                    inp.value = safeUrl;
+                    await patchNestedSetting('links', { [f.key]: safeUrl }, { refresh: false, toast: true });
+                    return;
+                  }
+                  dirty = true;
+                  const val = raw || null;
+                  await patchNestedSetting('links', { [f.key]: val }, { refresh: false, toast: true });
+                });
+                col.appendChild(createFieldRow(f.id, f.label, inp, { hint: f.hint }));
+              }
+
+              const linksHint = document.createElement('p');
+              linksHint.className = 't-footnote';
+              linksHint.textContent = t('settings.linksDefaultHint');
+              col.appendChild(linksHint);
+
+              return col;
+            },
+          });
+        },
+        { unset: setCount === 0 }
+      )
+    );
+
+    page.appendChild(sec);
+  }
+
+  // 6. コンテンツ (Content Pack: title, combined version · license, import › — UX §11 #6)
   {
     const { sec, card } = createGroup(t('settings.groupContent'));
 
@@ -910,34 +1145,17 @@ export function renderSettingsScreen(
       titleVal.textContent = pack.title;
       card.appendChild(createSettingRow(t('settings.packTitleLabel'), titleVal));
 
-      const verVal = document.createElement('span');
-      verVal.className = 't-subhead tabular';
-      verVal.textContent = pack.version;
-      card.appendChild(createSettingRow(t('settings.packVersionLabel'), verVal));
-
-      const licVal = document.createElement('span');
-      licVal.className = 't-subhead';
-      licVal.textContent = pack.license;
-      card.appendChild(createSettingRow(t('settings.packLicenseLabel'), licVal));
+      const verLicVal = document.createElement('span');
+      verLicVal.className = 't-subhead tabular';
+      verLicVal.textContent = `v${pack.version} · ${pack.license}`;
+      card.appendChild(createSettingRow(t('settings.packVersionLabel'), verLicVal));
     }
-
-    const packActions = document.createElement('div');
-    packActions.className = 'settings-data-actions';
 
     const packFileInput = document.createElement('input');
     packFileInput.type = 'file';
     packFileInput.accept = '.json,application/json';
     packFileInput.className = 'sr-only';
     packFileInput.setAttribute('aria-label', t('settings.packLoadBtn'));
-
-    const loadPackBtn = document.createElement('button');
-    loadPackBtn.type = 'button';
-    loadPackBtn.className = 'btn btn-secondary pressable';
-    loadPackBtn.textContent = t('settings.packLoadBtn');
-    loadPackBtn.addEventListener('click', () => {
-      packFileInput.value = '';
-      packFileInput.click();
-    });
 
     packFileInput.addEventListener('change', async () => {
       const file = packFileInput.files?.[0];
@@ -954,52 +1172,53 @@ export function renderSettingsScreen(
       }
     });
 
-    packActions.append(loadPackBtn, packFileInput);
+    card.appendChild(
+      createLinkRow(t('settings.importOpen'), '', () => {
+        if (!isCustomPack) {
+          packFileInput.value = '';
+          packFileInput.click();
+          return;
+        }
+        openSheet({
+          title: t('settings.groupContent'),
+          content: ({ close }) => {
+            const col = document.createElement('div');
+            col.className = 'sheet-actions-col';
+            col.style.gap = '10px';
 
-    if (isCustomPack) {
-      const resetPackBtn = document.createElement('button');
-      resetPackBtn.type = 'button';
-      resetPackBtn.className = 'btn btn-ghost pressable';
-      resetPackBtn.textContent = t('settings.packResetBtn');
-      resetPackBtn.addEventListener('click', async () => {
-        await store.putCustomPack(null);
-        showToast(t('settings.toastPackReset'));
-        if (onPackChanged) await onPackChanged(null);
-      });
-      packActions.appendChild(resetPackBtn);
-    }
+            const loadBtn = document.createElement('button');
+            loadBtn.type = 'button';
+            loadBtn.className = 'btn btn-primary btn-lg pressable';
+            loadBtn.textContent = t('settings.packLoadBtn');
+            loadBtn.addEventListener('click', () => {
+              close('load');
+              packFileInput.value = '';
+              packFileInput.click();
+            });
 
-    card.appendChild(packActions);
+            const resetBtn = document.createElement('button');
+            resetBtn.type = 'button';
+            resetBtn.className = 'btn btn-secondary btn-lg pressable';
+            resetBtn.textContent = t('settings.packResetBtn');
+            resetBtn.addEventListener('click', async () => {
+              close('reset');
+              await store.putCustomPack(null);
+              showToast(t('settings.toastPackReset'));
+              if (onPackChanged) await onPackChanged(null);
+            });
+
+            col.append(loadBtn, resetBtn);
+            return col;
+          },
+        });
+      })
+    );
+    card.appendChild(packFileInput);
+
     page.appendChild(sec);
   }
 
-  // 8. 表示 (Theme)
-  {
-    const { sec, card } = createGroup(t('settings.groupDisplay'));
-    const segWrap = document.createElement('div');
-    segWrap.className = 'settings-field-row';
-    const lbl = document.createElement('span');
-    lbl.className = 'field-label';
-    lbl.textContent = t('settings.themeLabel');
-    const seg = createSegmented({
-      ariaLabel: t('settings.themeLabel'),
-      value: settings.theme || 'system',
-      options: [
-        { value: 'system', label: t('kit.themeSystem') },
-        { value: 'light', label: t('kit.themeLight') },
-        { value: 'dark', label: t('kit.themeDark') },
-      ],
-      onChange: async (theme) => {
-        await store.putSettings({ theme });
-        if (onThemeChanged) onThemeChanged(theme);
-      },
-    });
-    segWrap.append(lbl, seg.el);
-    card.appendChild(segWrap);
-    page.appendChild(sec);
-  }
-
-  // 9. このアプリについて (About)
+  // 7. このアプリについて (About — UX §11 #7)
   const devMode = isDevMode();
   {
     const { sec, card } = createGroup(t('settings.groupAbout'));
@@ -1021,7 +1240,7 @@ export function renderSettingsScreen(
     page.appendChild(sec);
   }
 
-  // 10. すべてのデータを消去 (Danger Wipe)
+  // 8. 危険な操作 (Danger Wipe — UX §11 #8)
   {
     const { sec, card } = createGroup(t('settings.groupDanger'));
     const wipeWrap = document.createElement('div');
@@ -1029,7 +1248,7 @@ export function renderSettingsScreen(
 
     const wipeBtn = document.createElement('button');
     wipeBtn.type = 'button';
-    wipeBtn.className = 'btn btn-danger btn-lg pressable';
+    wipeBtn.className = 'btn btn-danger pressable';
     wipeBtn.textContent = t('settings.wipeBtn');
     wipeBtn.addEventListener('click', () => {
       const phrase = t('settings.wipePhrase');
@@ -1040,6 +1259,7 @@ export function renderSettingsScreen(
           ? t('settings.wipeDialogBodyActive', { phrase })
           : t('settings.wipeDialogBody', { phrase }),
         confirmLabel: t('settings.wipeConfirmBtn'),
+        tone: 'danger',
         requirePhrase: phrase,
         inputLabel: t('settings.wipeInputLabel'),
         extraAction: {
