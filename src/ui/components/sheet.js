@@ -36,6 +36,22 @@ export function computeKeyboardLift({ innerHeight, vv, activeElement, panel }) {
   return diff > KEYBOARD_LIFT_THRESHOLD_PX ? Math.round(diff) : 0;
 }
 
+/**
+ * Determine whether a click event targeted the dialog backdrop (outside dialog's bounding box).
+ */
+export function isBackdropClick(event, dialog) {
+  if (!event || !dialog) return false;
+  if (event.target !== dialog) return false;
+  const rect = dialog.getBoundingClientRect();
+  if (!rect || (rect.width === 0 && rect.height === 0)) return false;
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  );
+}
+
 function isSheetDebugEnabled() {
   try {
     return new URLSearchParams(window.location?.search || '').get('debug') === 'sheet';
@@ -113,13 +129,15 @@ export function openSheet({
     const vv = window.visualViewport;
     const rect = dialog.getBoundingClientRect();
     const pRect = panel.getBoundingClientRect();
+    const dStyle = window.getComputedStyle(dialog);
     debugEl.textContent = [
       `innerHeight=${window.innerHeight}`,
       vv
         ? `vv.height=${Math.round(vv.height)} vv.offsetTop=${Math.round(vv.offsetTop)} vv.scale=${vv.scale}`
         : 'vv=none',
-      `panel.style.bottom=${panel.style.bottom || '0px (css)'} panel.rect.bottom=${Math.round(pRect.bottom)}`,
+      `dialog.style.bottom=${dialog.style.bottom || '0px (css)'} panel.rect.bottom=${Math.round(pRect.bottom)}`,
       `dialog.rect=t:${Math.round(rect.top)} b:${Math.round(rect.bottom)} w:${Math.round(rect.width)} h:${Math.round(rect.height)}`,
+      `dialog.computed=position:${dStyle.position} top:${dStyle.top} bottom:${dStyle.bottom}`,
     ].join('\n');
   }
 
@@ -133,7 +151,7 @@ export function openSheet({
       activeElement: document.activeElement,
       panel,
     });
-    panel.style.bottom = keyboardHeight > 0 ? `${keyboardHeight}px` : '';
+    dialog.style.bottom = keyboardHeight > 0 ? `${keyboardHeight}px` : '';
     updateDebug();
   }
 
@@ -186,7 +204,7 @@ export function openSheet({
   });
 
   dialog.addEventListener('click', (e) => {
-    if (dismissible && e.target === dialog) {
+    if (dismissible && isBackdropClick(e, dialog)) {
       close('backdrop');
     }
   });

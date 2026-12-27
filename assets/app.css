@@ -707,17 +707,21 @@ textarea::placeholder {
 /* Bottom Sheet (<dialog>, Design 3-2, 3-3, 4-3) */
 dialog.sheet-dialog {
   position: fixed;
-  inset: 0;
-  margin: 0;
+  top: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   padding: 0;
   border: 0;
-  max-width: none;
-  max-height: none;
-  width: auto;
+  width: 100%;
+  max-width: 560px;
   height: auto;
+  max-height: 85vh;
+  max-height: 85dvh;
   background: transparent;
   color: var(--ink);
-  overflow: hidden;
+  overflow: visible;
   display: none;
 }
 
@@ -730,14 +734,9 @@ dialog.sheet-dialog::backdrop {
 }
 
 .sheet-panel {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  margin-inline: auto;
+  position: relative;
   width: 100%;
-  max-width: 560px;
-  max-height: 85%;
+  max-height: inherit;
   background-color: var(--surface);
   border-top: 1px solid var(--line);
   border-radius: var(--r-sheet) var(--r-sheet) 0 0;
@@ -2978,9 +2977,16 @@ dialog.alert-dialog::backdrop {
   border-radius: var(--r-card);
 }
 
-.sw-update-banner--today {
-  margin-top: var(--s-6);
-  max-width: 560px;
+.sw-update-banner--shell {
+  margin-bottom: var(--s-4);
+  max-width: 640px;
+}
+
+.settings-sw-version {
+  text-align: center;
+  padding: var(--s-2) var(--s-1) var(--s-4);
+  color: var(--ink-3);
+  user-select: all;
 }
 
 /* 10. Reduced Motion (Design 3-3) ------------------------------------------ */

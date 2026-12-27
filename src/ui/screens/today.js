@@ -1962,23 +1962,6 @@ export function renderTodayScreen(
     container.appendChild(backupBar);
   }
 
-  // 6. SW Update Banner at bottom of Today screen
-  if (swUpdateAvailable && onApplySwUpdate) {
-    const swBanner = document.createElement('div');
-    swBanner.className = 'sw-update-banner sw-update-banner--today';
-    const msg = document.createElement('span');
-    msg.className = 't-subhead';
-    msg.style.color = 'var(--ink)';
-    msg.textContent = t('sw.updateAvailable');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-primary btn-sm pressable';
-    btn.append(createIcon('refresh-cw', { size: 16 }), document.createTextNode(t('sw.updateBtn')));
-    btn.addEventListener('click', () => onApplySwUpdate());
-    swBanner.append(msg, btn);
-    container.appendChild(swBanner);
-  }
-
   return {
     destroy() {
       for (const timer of pendingRefreshTimers) clearTimeout(timer);

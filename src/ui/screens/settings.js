@@ -27,6 +27,35 @@ function isStandaloneMode() {
   );
 }
 
+function fetchSwVersion(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    const controller = globalThis.navigator?.serviceWorker?.controller;
+    if (!controller || typeof MessageChannel === 'undefined') {
+      resolve(null);
+      return;
+    }
+    const channel = new MessageChannel();
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => done(null), timeoutMs);
+    channel.port1.onmessage = (event) => {
+      const data = event?.data;
+      const version = typeof data === 'string' ? data : data?.version || null;
+      done(version);
+    };
+    try {
+      controller.postMessage({ type: 'GET_VERSION' }, [channel.port2]);
+    } catch {
+      done(null);
+    }
+  });
+}
+
 function createGroup(title) {
   const sec = document.createElement('section');
   sec.className = 'settings-group';
@@ -124,23 +153,6 @@ export function renderSettingsScreen(
   h1.textContent = t('settings.title');
   header.appendChild(h1);
   page.appendChild(header);
-
-  // SW Update Banner (Design 6-3)
-  if (swUpdateAvailable && onApplySwUpdate) {
-    const banner = document.createElement('div');
-    banner.className = 'sw-update-banner';
-    const msg = document.createElement('span');
-    msg.className = 't-subhead';
-    msg.style.color = 'var(--ink)';
-    msg.textContent = t('sw.updateAvailable');
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'btn btn-primary btn-sm pressable';
-    btn.append(createIcon('refresh-cw', { size: 16 }), document.createTextNode(t('sw.updateBtn')));
-    btn.addEventListener('click', () => onApplySwUpdate());
-    banner.append(msg, btn);
-    page.appendChild(banner);
-  }
 
   async function patchSettings(partial, { refresh = true, toast = false } = {}) {
     await store.putSettings(partial);
@@ -754,6 +766,21 @@ export function renderSettingsScreen(
     card.appendChild(wipeWrap);
     page.appendChild(sec);
   }
+
+  // SW cache version at the very bottom for on-device verification
+  const swVersionEl = document.createElement('p');
+  swVersionEl.className = 'settings-sw-version t-footnote tabular';
+  swVersionEl.textContent = t('settings.swVersionInactive');
+  page.appendChild(swVersionEl);
+
+  let disposed = false;
+  cleanups.push(() => {
+    disposed = true;
+  });
+  fetchSwVersion().then((version) => {
+    if (disposed || !version) return;
+    swVersionEl.textContent = t('settings.swVersion', { version });
+  });
 
   container.appendChild(page);
   return {

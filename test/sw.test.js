@@ -8,7 +8,9 @@ import {
   collectShellAssets,
   computeExpectedSwManifest,
   parseSwManifest,
+  updateSwFile,
 } from '../scripts/update-sw.js';
+import { isSafeToReload } from '../src/domain/sw.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -49,16 +51,26 @@ test('P1-7: sw.js uses network-first for index.html and navigation requests with
   const listeners = new Map();
   const cacheStore = new Map([['./index.html', { body: 'cached-index', ok: true }]]);
 
-  let fetchBehavior = async () => ({
-    body: 'fresh-network-index',
-    ok: true,
-    clone() {
-      return { body: 'fresh-network-index', ok: true };
-    },
-  });
+  const fetchCalls = [];
+  let fetchBehavior = async (req, opts) => {
+    fetchCalls.push({ req, opts });
+    return {
+      body: 'fresh-network-index',
+      ok: true,
+      clone() {
+        return { body: 'fresh-network-index', ok: true };
+      },
+    };
+  };
 
   const sandbox = {
     URL,
+    Request: class MockRequest {
+      constructor(url, init = {}) {
+        this.url = url;
+        this.cache = init.cache;
+      }
+    },
     self: {
       location: { origin: 'https://example.test' },
       addEventListener(type, fn) {
@@ -87,14 +99,14 @@ test('P1-7: sw.js uses network-first for index.html and navigation requests with
       },
       async delete() {},
     },
-    fetch: (req) => fetchBehavior(req),
+    fetch: (req, opts) => fetchBehavior(req, opts),
   };
 
   vm.runInNewContext(swSource, sandbox);
   const onFetch = listeners.get('fetch');
   assert.equal(typeof onFetch, 'function');
 
-  // Online navigation -> returns network response, NOT stale cache
+  // Online navigation -> returns network response with cache: 'no-cache', NOT stale cache
   let responded = null;
   onFetch({
     request: { method: 'GET', mode: 'navigate', url: 'https://example.test/index.html' },
@@ -104,6 +116,7 @@ test('P1-7: sw.js uses network-first for index.html and navigation requests with
   });
   const onlineRes = await responded;
   assert.equal(onlineRes.body, 'fresh-network-index');
+  assert.equal(fetchCalls[0]?.opts?.cache, 'no-cache');
 
   // Offline navigation -> falls back to cached index.html
   fetchBehavior = async () => {
@@ -118,4 +131,131 @@ test('P1-7: sw.js uses network-first for index.html and navigation requests with
   });
   const offlineRes = await offlineResponded;
   assert.equal(offlineRes.body, 'fresh-network-index');
+});
+
+test('Brief 10 (B-1): sw.js install precaches with cache:reload and message handles GET_VERSION', async () => {
+  const swSource = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+  const parsed = parseSwManifest(swSource);
+  assert.match(swSource, /cache:\s*['"]reload['"]/);
+  assert.equal(updateSwFile(rootDir, { checkOnly: true }).changed, false);
+
+  const listeners = new Map();
+  let addedRequests = null;
+  let skipWaitingCalled = false;
+
+  const sandbox = {
+    URL,
+    Request: class MockRequest {
+      constructor(url, init = {}) {
+        this.url = url;
+        this.cache = init.cache;
+      }
+    },
+    self: {
+      location: { origin: 'https://example.test' },
+      addEventListener(type, fn) {
+        listeners.set(type, fn);
+      },
+      skipWaiting() {
+        skipWaitingCalled = true;
+      },
+      clients: { claim: async () => {} },
+    },
+    caches: {
+      async open(name) {
+        assert.equal(name, parsed.cacheName);
+        return {
+          async addAll(reqs) {
+            addedRequests = reqs;
+          },
+        };
+      },
+    },
+    fetch: async () => ({ ok: true }),
+  };
+
+  vm.runInNewContext(swSource, sandbox);
+
+  // Verify install passes Request(u, { cache: 'reload' }) for every shell asset
+  const onInstall = listeners.get('install');
+  assert.equal(typeof onInstall, 'function');
+  let installPromise = null;
+  onInstall({
+    waitUntil(p) {
+      installPromise = p;
+    },
+  });
+  await installPromise;
+  assert.ok(Array.isArray(addedRequests));
+  assert.equal(addedRequests.length, parsed.assets.length);
+  for (let i = 0; i < parsed.assets.length; i += 1) {
+    assert.equal(addedRequests[i].url, parsed.assets[i]);
+    assert.equal(addedRequests[i].cache, 'reload');
+  }
+
+  // Verify message handler responds to GET_VERSION via port and source, and SKIP_WAITING works
+  const onMessage = listeners.get('message');
+  assert.equal(typeof onMessage, 'function');
+
+  let portReply = null;
+  onMessage({
+    data: { type: 'GET_VERSION' },
+    ports: [{ postMessage(msg) { portReply = msg; } }],
+  });
+  assert.equal(portReply?.type, 'VERSION');
+  assert.equal(portReply?.version, parsed.cacheName);
+
+  let sourceReply = null;
+  onMessage({
+    data: { type: 'GET_VERSION' },
+    ports: [],
+    source: { postMessage(msg) { sourceReply = msg; } },
+  });
+  assert.equal(sourceReply?.type, 'VERSION');
+  assert.equal(sourceReply?.version, parsed.cacheName);
+
+  onMessage({ data: { type: 'SKIP_WAITING' } });
+  assert.equal(skipWaitingCalled, true);
+});
+
+test('Brief 10 (B-2/B-4): isSafeToReload returns true only when not in /session, no activeSession, and no open dialog', () => {
+  // All three conditions satisfied -> true
+  for (const route of ['/today', '/plan', '/map', '/record', '/settings']) {
+    assert.equal(
+      isSafeToReload({ currentRoute: route, activeSession: null, hasOpenDialog: false }),
+      true
+    );
+  }
+
+  // Condition 1 violated: on /session -> false
+  assert.equal(
+    isSafeToReload({ currentRoute: '/session', activeSession: null, hasOpenDialog: false }),
+    false
+  );
+
+  // Condition 2 violated: activeSession exists (even if minimized on /today) -> false
+  assert.equal(
+    isSafeToReload({
+      currentRoute: '/today',
+      activeSession: { id: 's_1', trackId: 'exam' },
+      hasOpenDialog: false,
+    }),
+    false
+  );
+
+  // Condition 3 violated: a <dialog open> is currently open -> false
+  assert.equal(
+    isSafeToReload({ currentRoute: '/map', activeSession: null, hasOpenDialog: true }),
+    false
+  );
+
+  // Multiple conditions violated -> false
+  assert.equal(
+    isSafeToReload({
+      currentRoute: '/session',
+      activeSession: { id: 's_2' },
+      hasOpenDialog: true,
+    }),
+    false
+  );
 });

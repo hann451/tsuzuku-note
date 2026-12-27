@@ -14,6 +14,8 @@ export function createShell({
   settings,
   pack,
   activeSession,
+  swUpdateAvailable = false,
+  onApplySwUpdate = null,
   onNavigate,
   onOpenSession,
   onTogglePause,
@@ -63,6 +65,21 @@ export function createShell({
   // Main content region
   const main = document.createElement('main');
   main.className = 'shell-main';
+  if (swUpdateAvailable && onApplySwUpdate) {
+    const banner = document.createElement('div');
+    banner.className = 'sw-update-banner sw-update-banner--shell';
+    const msg = document.createElement('span');
+    msg.className = 't-subhead';
+    msg.style.color = 'var(--ink)';
+    msg.textContent = t('sw.updateAvailable');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-primary btn-sm pressable';
+    btn.append(createIcon('refresh-cw', { size: 16 }), document.createTextNode(t('sw.updateBtn')));
+    btn.addEventListener('click', () => onApplySwUpdate());
+    banner.append(msg, btn);
+    main.appendChild(banner);
+  }
   shell.appendChild(main);
 
   // Running Mini-Bar if active session exists

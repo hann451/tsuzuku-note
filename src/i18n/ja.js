@@ -416,6 +416,8 @@ export const strings = {
     toastWiped: 'すべてのデータを消去しました',
     toastSaved: '設定を保存しました',
     toastInvalidUrl: 'https:// から始まるURLを入力してください',
+    swVersion: 'SW: {version}',
+    swVersionInactive: 'SW: 未有効',
   },
   sw: {
     updateAvailable: '新しい版があります',

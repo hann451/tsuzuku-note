@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeKeyboardLift, isEditableInPanel } from '../src/ui/components/sheet.js';
+import {
+  computeKeyboardLift,
+  isBackdropClick,
+  isEditableInPanel,
+} from '../src/ui/components/sheet.js';
 
 function makeEl({ tagName = 'div', contenteditable = false } = {}) {
   return {
@@ -112,4 +116,27 @@ test('Brief 9: computeKeyboardLift lifts when editable in panel is focused, scal
       314
     );
   }
+});
+
+test('Brief 10 (C): isBackdropClick detects clicks outside dialog rect and ignores clicks inside or on child targets', () => {
+  const dialog = {
+    getBoundingClientRect() {
+      return { left: 0, right: 390, top: 444, bottom: 844, width: 390, height: 400 };
+    },
+  };
+  const button = {};
+
+  // Backdrop click above dialog -> true
+  assert.equal(isBackdropClick({ target: dialog, clientX: 195, clientY: 200 }, dialog), true);
+  // Backdrop click left/right (e.g. desktop wider than 560px) -> true
+  assert.equal(isBackdropClick({ target: dialog, clientX: -10, clientY: 600 }, dialog), true);
+  assert.equal(isBackdropClick({ target: dialog, clientX: 400, clientY: 600 }, dialog), true);
+  // Backdrop click below dialog (when lifted above keyboard) -> true
+  assert.equal(isBackdropClick({ target: dialog, clientX: 195, clientY: 850 }, dialog), true);
+
+  // Click inside dialog bounding rect -> false
+  assert.equal(isBackdropClick({ target: dialog, clientX: 195, clientY: 600 }, dialog), false);
+  // Click on child button (including keyboard Enter synthetic 0,0) -> false
+  assert.equal(isBackdropClick({ target: button, clientX: 0, clientY: 0 }, dialog), false);
+  assert.equal(isBackdropClick({ target: button, clientX: 100, clientY: 500 }, dialog), false);
 });

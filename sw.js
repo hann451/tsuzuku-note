@@ -5,11 +5,11 @@
  * - Content packs: content-v1 (stale-while-revalidate)
  * - External links: never intercepted
  * - Personal data: never placed in Cache Storage (kept strictly in localStorage)
- * - Update flow: new SW waits until user clicks [更新] which sends SKIP_WAITING
+ * - Update flow: new SW auto-activates when safe (not in session/dialog), otherwise waits for [更新] / SKIP_WAITING
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-d1c80a897d';
+const SHELL_CACHE = 'shell-acba852990';
 const CONTENT_CACHE = 'content-v1';
 
 const SHELL_ASSETS = [
@@ -32,6 +32,7 @@ const SHELL_ASSETS = [
   './src/domain/review.js',
   './src/domain/session.js',
   './src/domain/streak.js',
+  './src/domain/sw.js',
   './src/domain/today.js',
   './src/i18n/ja.js',
   './src/main.js',
@@ -63,7 +64,9 @@ const SHELL_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(SHELL_ASSETS))
+    caches.open(SHELL_CACHE).then((cache) =>
+      cache.addAll(SHELL_ASSETS.map((u) => new Request(u, { cache: 'reload' })))
+    )
   );
 });
 
@@ -83,8 +86,16 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+  } else if (event.data.type === 'GET_VERSION') {
+    const payload = { type: 'VERSION', version: SHELL_CACHE };
+    if (event.ports && event.ports[0]) {
+      event.ports[0].postMessage(payload);
+    } else if (event.source && typeof event.source.postMessage === 'function') {
+      event.source.postMessage(payload);
+    }
   }
 });
 
@@ -103,7 +114,7 @@ self.addEventListener('fetch', (event) => {
     url.pathname.endsWith('/index.html');
   if (isIndexHtml) {
     event.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-cache' })
         .then((res) => {
           if (res && res.ok) {
             const clone = res.clone();

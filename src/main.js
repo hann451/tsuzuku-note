@@ -3,6 +3,7 @@ import { formatLocalISO, getCalendarDayKey, getDayKey } from './domain/daykey.js
 import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { createId } from './domain/id.js';
 import { detectStaleSession } from './domain/session.js';
+import { isSafeToReload } from './domain/sw.js';
 import { t } from './i18n/ja.js';
 import { createRouter, navigate } from './router.js';
 import { store } from './store/index.js';
@@ -22,6 +23,7 @@ let loadedPack = null;
 let isCustomPack = false;
 let currentCleanup = null;
 let router = null;
+let swRegistration = null;
 let waitingSw = null;
 let swReloading = false;
 let lastRenderedDayKey = null;
@@ -44,9 +46,30 @@ function isSwDisabledByQuery() {
   return hashParams.get('nosw') === '1';
 }
 
+function canAutoReloadSw() {
+  return isSafeToReload({
+    currentRoute: router ? router.getCurrent() : null,
+    activeSession: store.getActiveSession(),
+    hasOpenDialog: Boolean(document.querySelector('dialog[open]:not(.is-closing)')),
+  });
+}
+
+function tryAutoApplyWaitingSw() {
+  if (!waitingSw) return false;
+  if (!canAutoReloadSw()) return false;
+  const worker = waitingSw;
+  waitingSw = null;
+  worker.postMessage({ type: 'SKIP_WAITING' });
+  return true;
+}
+
 function notifySwWaiting(worker) {
+  if (!worker) return;
   waitingSw = worker;
-  // Never interrupt an active session route; banner appears on Today and Settings (Design 6-3)
+  if (tryAutoApplyWaitingSw()) {
+    return;
+  }
+  // Not safe to auto-reload right now; show update banner on all non-session screens
   if (router && router.getCurrent() !== '/session') {
     renderCurrentRoute();
   }
@@ -54,10 +77,24 @@ function notifySwWaiting(worker) {
 
 function applySwUpdate() {
   if (!waitingSw) return;
-  if (store.getActiveSession()) {
-    // Do not disrupt an active session automatically; user clicked explicitly so only proceed if desired
+  const worker = waitingSw;
+  waitingSw = null;
+  worker.postMessage({ type: 'SKIP_WAITING' });
+}
+
+async function checkSwUpdateOnVisible() {
+  if (document.visibilityState !== 'visible') return;
+  if (swRegistration) {
+    try {
+      await swRegistration.update();
+    } catch {
+      // Offline or transient failure: still re-evaluate any already-waiting worker
+    }
+    if (swRegistration.waiting && navigator.serviceWorker.controller && !waitingSw) {
+      waitingSw = swRegistration.waiting;
+    }
   }
-  waitingSw.postMessage({ type: 'SKIP_WAITING' });
+  tryAutoApplyWaitingSw();
 }
 
 function registerServiceWorker() {
@@ -80,6 +117,9 @@ function registerServiceWorker() {
   const doRegister = async () => {
     try {
       const reg = await navigator.serviceWorker.register('./sw.js');
+      swRegistration = reg;
+      // Trigger an explicit update check on startup (iOS PWA update checks can lag)
+      reg.update().catch(() => {});
       if (reg.waiting && navigator.serviceWorker.controller) {
         notifySwWaiting(reg.waiting);
       }
@@ -238,11 +278,15 @@ function renderRoute(route) {
 
   document.body.classList.remove('is-fullscreen');
 
+  const swUpdateAvailable = Boolean(waitingSw);
+
   const shell = createShell({
     route,
     settings,
     pack: loadedPack,
     activeSession,
+    swUpdateAvailable,
+    onApplySwUpdate: applySwUpdate,
     onNavigate: (path) => navigate(path),
     onOpenSession: () => navigate('/session', { transition: true }),
     onTogglePause: () => toggleActiveSessionPause({ rerender: true }),
@@ -250,15 +294,12 @@ function renderRoute(route) {
 
   appRoot.appendChild(shell.el);
 
-  const swUpdateAvailable = Boolean(waitingSw);
   let screenHandle = null;
 
   if (route === '/today') {
     screenHandle = renderTodayScreen(shell.main, {
       store,
       pack: loadedPack,
-      swUpdateAvailable,
-      onApplySwUpdate: applySwUpdate,
       onStartSession: startSession,
       onNavigate: (path) => navigate(path),
       onOpenPlanSegment: (seg) => {
@@ -305,8 +346,6 @@ function renderRoute(route) {
       store,
       pack: loadedPack,
       isCustomPack,
-      swUpdateAvailable,
-      onApplySwUpdate: applySwUpdate,
       onPackChanged: async (nextPack) => {
         if (nextPack) {
           loadedPack = nextPack;
@@ -410,13 +449,17 @@ async function bootstrap() {
   await seedDemoIfNeeded(store, loadedPack);
 
   router = createRouter((route) => {
+    tryAutoApplyWaitingSw();
     renderRoute(route);
   });
   router.start();
 
   // Global stale session check on startup and whenever returning to foreground (Design 1-2)
   checkGlobalStaleSession();
-  document.addEventListener('visibilitychange', handleAppVisible);
+  document.addEventListener('visibilitychange', () => {
+    handleAppVisible();
+    checkSwUpdateOnVisible();
+  });
   window.addEventListener('focus', handleAppVisible);
 
   registerServiceWorker();
