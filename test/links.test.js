@@ -372,7 +372,7 @@ test('Brief 8: fe-sample.json defaultLinks resolve unit guide/quiz and minimal l
 
   // P2-2: none-coverage guide links use action-oriented label instead of contradictory "解説なし（...）"
   const noneGuideUnit = sampleJson.units.find((u) => u.id === 'fe-a-0104');
-  assert.equal(noneGuideUnit.links[0].label, '第1章 基礎理論を開く（この単元の解説はなし）');
+  assert.equal(noneGuideUnit.links[0].label, '第1章 基礎理論を開く（単元の解説なし）');
   assert.ok(
     sampleJson.units.every(
       (u) => !u.links.some((l) => l.type === 'guide' && l.label.startsWith('解説なし'))
@@ -545,11 +545,32 @@ test('Brief 8: validatePack enforces https:-only scheme for defaultLinks and run
   assert.equal(eff.quizBase, null);
 });
 
-test('LK-01 & LK-03: all 38 fe-sample units resolve 2 unique learn/quiz links; custom pack without defaults returns 0 links safely', () => {
+test('LK-01 & LK-03: all 55 fe-sample units (incl. all legacy 38 IDs) resolve 2 unique learn/quiz links; custom pack without defaults returns 0 links safely', () => {
   const sampleJson = JSON.parse(
     fs.readFileSync(path.join(rootDir, 'content/packs/fe-sample.json'), 'utf8')
   );
-  assert.equal(sampleJson.units.length, 38);
+  assert.equal(sampleJson.packId, 'fe-sample');
+  assert.equal(sampleJson.units.length, 55);
+  assert.equal(sampleJson.units.filter((u) => u.subject === 'A').length, 44);
+  assert.equal(sampleJson.units.filter((u) => u.subject === 'B').length, 11);
+
+  const legacy38Ids = [
+    'fe-a-0101', 'fe-a-0102', 'fe-a-0103', 'fe-a-0104',
+    'fe-a-0201', 'fe-a-0202',
+    'fe-a-0301', 'fe-a-0302', 'fe-a-0303',
+    'fe-a-0401', 'fe-a-0402',
+    'fe-a-0501', 'fe-a-0502',
+    'fe-a-0601', 'fe-a-0602',
+    'fe-a-0701', 'fe-a-0702',
+    'fe-a-0801',
+    'fe-a-0901', 'fe-a-0902', 'fe-a-0903',
+    'fe-a-1001', 'fe-a-1002', 'fe-a-1003',
+    'fe-a-1101', 'fe-a-1102',
+    'fe-a-1201', 'fe-a-1202',
+    'fe-a-1301', 'fe-a-1302',
+    'fe-b-0101', 'fe-b-0102', 'fe-b-0103', 'fe-b-0104', 'fe-b-0105', 'fe-b-0106',
+    'fe-b-0201', 'fe-b-0202',
+  ];
 
   const seenIds = new Set();
   for (const unit of sampleJson.units) {
@@ -559,6 +580,9 @@ test('LK-01 & LK-03: all 38 fe-sample units resolve 2 unique learn/quiz links; c
     assert.equal(links.length, 2, `Expected 2 links for ${unit.id}`);
     assert.ok(links[0].href.endsWith(`learn.html#${unit.id}`), `Unexpected guide href: ${links[0].href}`);
     assert.ok(links[1].href.endsWith(`quiz.html?unit=${unit.id}`), `Unexpected quiz href: ${links[1].href}`);
+  }
+  for (const legacyId of legacy38Ids) {
+    assert.ok(seenIds.has(legacyId), `Missing legacy unit ID: ${legacyId}`);
   }
 
   // LK-03: custom pack with no defaultLinks and empty settings -> 0 links, no throw
@@ -599,19 +623,19 @@ test('LK-02: fe-sample.json unit link labels match ../fe-exam-site/unit-map.js c
     assert.ok(guide && quiz);
 
     if (entry.learnCover === 'full') {
-      assert.ok(guide.label.startsWith('解説'), `${unit.id} guide: ${guide.label}`);
+      assert.ok(guide.label.startsWith('解説（'), `${unit.id} guide: ${guide.label}`);
     } else if (entry.learnCover === 'partial') {
-      assert.ok(guide.label.startsWith('関連解説'), `${unit.id} guide: ${guide.label}`);
+      assert.ok(guide.label.startsWith('関連解説（'), `${unit.id} guide: ${guide.label}`);
     } else if (entry.learnCover === 'none') {
-      assert.ok(guide.label.includes('解説はなし'), `${unit.id} guide: ${guide.label}`);
+      assert.ok(guide.label.includes('を開く（単元の解説なし）'), `${unit.id} guide: ${guide.label}`);
     }
 
     if (entry.quizCover === 'full') {
-      assert.ok(quiz.label.startsWith('出題'), `${unit.id} quiz: ${quiz.label}`);
+      assert.ok(quiz.label.startsWith('出題（'), `${unit.id} quiz: ${quiz.label}`);
     } else if (entry.quizCover === 'partial') {
-      assert.ok(quiz.label.startsWith('近い問題を出題'), `${unit.id} quiz: ${quiz.label}`);
+      assert.ok(quiz.label.startsWith('近い問題を出題（'), `${unit.id} quiz: ${quiz.label}`);
     } else if (entry.quizCover === 'none') {
-      assert.ok(quiz.label.includes('から出題'), `${unit.id} quiz: ${quiz.label}`);
+      assert.ok(quiz.label.includes('全体から出題'), `${unit.id} quiz: ${quiz.label}`);
     }
   }
 });
