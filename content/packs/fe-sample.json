@@ -7,6 +7,10 @@
   "tabLabel": "基本情報",
   "license": "CC BY-NC 4.0 / 自作サンプル",
   "author": "つづくノート プロジェクト",
+  "defaultLinks": {
+    "guideBase": "https://hann451.github.io/fe-exam-site/learn.html",
+    "quizBase": "https://hann451.github.io/fe-exam-site/quiz.html"
+  },
   "defaultMinLine": {
     "label": "科目A 5問",
     "minutes": 5

@@ -498,11 +498,12 @@ function openItemDetailSheet({ item, settings, pack, onStartSession }) {
 
       wrap.appendChild(kv);
 
-      // Configured external links (guide / quiz / obsidian)
+      // Configured or pack-default external links (guide / quiz / obsidian)
       const links = resolveSessionLinks({
         unit: item.unit || null,
         task: item.task || null,
         settings,
+        pack,
       });
       if (links.length > 0) {
         const linksWrap = document.createElement('div');
@@ -1600,8 +1601,8 @@ export function renderTodayScreen(
 
           li.appendChild(top);
 
-          // Unit guide/quiz links (only when configured in settings.links)
-          const unitLinks = resolveSessionLinks({ unit: item.unit, settings });
+          // Unit guide/quiz links (settings.links > pack.defaultLinks)
+          const unitLinks = resolveSessionLinks({ unit: item.unit, settings, pack });
           const linksEl = createLinksRow(unitLinks);
           if (linksEl) {
             li.appendChild(linksEl);

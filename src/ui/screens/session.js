@@ -665,7 +665,7 @@ export function renderSessionScreen(
     sessionCtx.targetType === 'unit' &&
       sessionCtx.unit &&
       Array.isArray(sessionCtx.unit.links) &&
-      sessionCtx.unit.links.some((l) => !resolveLinkHref(l.href, settings?.links || {}))
+      sessionCtx.unit.links.some((l) => !resolveLinkHref(l.href, settings?.links || {}, pack))
   );
 
   const linksArea = document.createElement('div');

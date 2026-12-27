@@ -30,6 +30,21 @@ export function sanitizeAllowedHref(rawHref) {
 }
 
 /**
+ * Validate and normalize an HTTPS-only URL (used for pack defaultLinks).
+ * Only `https:` with a non-empty hostname is permitted.
+ */
+export function sanitizeHttpsHref(rawHref) {
+  const safe = sanitizeAllowedHref(rawHref);
+  if (!safe) return null;
+  try {
+    const parsed = new URL(safe);
+    return parsed.protocol === 'https:' ? safe : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Validate a link href inside a content pack definition.
  * Allows `{guideBase}` / `{quizBase}` prefix templates as well as literal `https:` / `obsidian:` URLs.
  */
@@ -71,6 +86,19 @@ export function validatePack(pack) {
       throw new Error('Content pack contains disallowed link scheme in defaultMinLine.url');
     }
   }
+  if (pack.defaultLinks != null) {
+    if (typeof pack.defaultLinks !== 'object' || Array.isArray(pack.defaultLinks)) {
+      throw new Error('Content pack defaultLinks must be an object');
+    }
+    for (const [key, rawUrl] of Object.entries(pack.defaultLinks)) {
+      if (rawUrl == null || rawUrl === '') continue;
+      if (!sanitizeHttpsHref(rawUrl)) {
+        throw new Error(
+          `Content pack contains disallowed link scheme in defaultLinks.${key}`
+        );
+      }
+    }
+  }
   for (const unit of pack.units) {
     if (!unit || !Array.isArray(unit.links)) continue;
     for (const link of unit.links) {
@@ -97,16 +125,43 @@ export async function loadPack(src) {
 }
 
 /**
- * Resolve link template placeholders ({guideBase}, {quizBase}) against settings.links.
+ * Resolve effective base link URLs with priority:
+ * settings.links (user-configured) > pack.defaultLinks (https: only).
+ */
+export function resolveEffectiveLinks(linksSettings = {}, pack = null) {
+  const userLinks = linksSettings && typeof linksSettings === 'object' ? linksSettings : {};
+  const packDefaults =
+    pack?.defaultLinks && typeof pack.defaultLinks === 'object' ? pack.defaultLinks : {};
+
+  const guideBase =
+    sanitizeAllowedHref(userLinks.guideBase) ||
+    sanitizeHttpsHref(packDefaults.guideBase) ||
+    null;
+  const quizBase =
+    sanitizeAllowedHref(userLinks.quizBase) ||
+    sanitizeHttpsHref(packDefaults.quizBase) ||
+    null;
+
+  return {
+    ...userLinks,
+    guideBase,
+    quizBase,
+  };
+}
+
+/**
+ * Resolve link template placeholders ({guideBase}, {quizBase}) against settings.links
+ * with fallback to pack.defaultLinks (https: only).
  * Returns null if a required base placeholder is not configured or the resulting scheme is not https:/obsidian:.
  */
-export function resolveLinkHref(templateHref, linksSettings = {}) {
+export function resolveLinkHref(templateHref, linksSettings = {}, pack = null) {
   if (typeof templateHref !== 'string' || !templateHref.trim()) return null;
 
   let href = templateHref.trim();
+  const effectiveLinks = resolveEffectiveLinks(linksSettings, pack);
   const placeholders = [
-    { token: '{guideBase}', value: linksSettings?.guideBase },
-    { token: '{quizBase}', value: linksSettings?.quizBase },
+    { token: '{guideBase}', value: effectiveLinks.guideBase },
+    { token: '{quizBase}', value: effectiveLinks.quizBase },
   ];
 
   for (const { token, value } of placeholders) {
@@ -135,15 +190,16 @@ export function resolveLinkHref(templateHref, linksSettings = {}) {
  * Resolve the minimal-line external link:
  * 1) settings.minLine.url (supports {quizBase}/{guideBase} templates or https:/obsidian:)
  * 2) pack.defaultMinLine.url
- * 3) fallback to settings.links.quizBase
+ * 3) settings.links.quizBase
+ * 4) pack.defaultLinks.quizBase (https: only)
  */
 export function resolveMinLineHref({ settings = {}, pack = null } = {}) {
-  const linksSettings = settings?.links || {};
-  const fromSettings = resolveLinkHref(settings?.minLine?.url, linksSettings);
+  const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
+  const fromSettings = resolveLinkHref(settings?.minLine?.url, effectiveLinks);
   if (fromSettings) return fromSettings;
-  const fromPack = resolveLinkHref(pack?.defaultMinLine?.url, linksSettings);
+  const fromPack = resolveLinkHref(pack?.defaultMinLine?.url, effectiveLinks);
   if (fromPack) return fromPack;
-  return sanitizeAllowedHref(linksSettings.quizBase);
+  return sanitizeAllowedHref(effectiveLinks.quizBase);
 }
 
 /**
@@ -159,10 +215,11 @@ export function resolveSessionLinks({
 }) {
   const result = [];
   const linksSettings = settings?.links || {};
+  const effectiveLinks = resolveEffectiveLinks(linksSettings, pack);
 
   if (unit && Array.isArray(unit.links)) {
     for (const link of unit.links) {
-      const href = resolveLinkHref(link.href, linksSettings);
+      const href = resolveLinkHref(link.href, effectiveLinks);
       if (!href) continue;
       let label = link.label;
       if (link.type === 'quiz') label = t('session.linkQuiz');

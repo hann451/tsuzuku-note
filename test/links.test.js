@@ -4,10 +4,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  resolveEffectiveLinks,
   resolveLinkHref,
   resolveMinLineHref,
   resolveSessionLinks,
   sanitizeAllowedHref,
+  sanitizeHttpsHref,
   validatePack,
 } from '../src/content/loader.js';
 import { normalizeObsidianInput } from '../src/domain/plan.js';
@@ -307,4 +309,228 @@ test('Brief 6 / Finding 4: resolveMinLineHref & resolveSessionLinks(minLine) pri
     }),
     'https://quiz.example.com/app'
   );
+});
+
+test('Brief 8: fe-sample.json defaultLinks resolve unit guide/quiz and minimal line on fresh empty settings', () => {
+  const sampleJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'content/packs/fe-sample.json'), 'utf8')
+  );
+  assert.ok(validatePack(sampleJson));
+  assert.equal(
+    sampleJson.defaultLinks?.guideBase,
+    'https://hann451.github.io/fe-exam-site/learn.html'
+  );
+  assert.equal(
+    sampleJson.defaultLinks?.quizBase,
+    'https://hann451.github.io/fe-exam-site/quiz.html'
+  );
+
+  const unit = sampleJson.units.find((u) => u.id === 'fe-a-0101');
+  assert.ok(unit);
+
+  const emptySettings = { links: { guideBase: null, quizBase: null }, minLine: { url: null } };
+
+  // resolveLinkHref preserves unit ID fragment & query with pack.defaultLinks
+  assert.equal(
+    resolveLinkHref(unit.links[0].href, emptySettings.links, sampleJson),
+    'https://hann451.github.io/fe-exam-site/learn.html#fe-a-0101'
+  );
+  assert.equal(
+    resolveLinkHref(unit.links[1].href, emptySettings.links, sampleJson),
+    'https://hann451.github.io/fe-exam-site/quiz.html?unit=fe-a-0101'
+  );
+
+  // resolveSessionLinks resolves both guide and quiz for unit on empty settings
+  const unitLinks = resolveSessionLinks({
+    unit,
+    settings: emptySettings,
+    pack: sampleJson,
+  });
+  assert.deepEqual(
+    unitLinks.map((l) => [l.type, l.label, l.href]),
+    [
+      ['guide', '解説書', 'https://hann451.github.io/fe-exam-site/learn.html#fe-a-0101'],
+      ['quiz', 'クイズ', 'https://hann451.github.io/fe-exam-site/quiz.html?unit=fe-a-0101'],
+    ]
+  );
+
+  // resolveMinLineHref & resolveSessionLinks(minLine) fall back to pack.defaultLinks.quizBase
+  assert.equal(
+    resolveMinLineHref({ settings: emptySettings, pack: sampleJson }),
+    'https://hann451.github.io/fe-exam-site/quiz.html'
+  );
+  const minLinks = resolveSessionLinks({
+    minLine: true,
+    settings: emptySettings,
+    pack: sampleJson,
+  });
+  assert.equal(minLinks.length, 1);
+  assert.equal(minLinks[0].type, 'minline');
+  assert.equal(minLinks[0].label, '科目A 5問を開く');
+  assert.equal(minLinks[0].href, 'https://hann451.github.io/fe-exam-site/quiz.html');
+});
+
+test('Brief 8: link resolution prioritizes settings.links over pack.defaultLinks (full and partial overrides)', () => {
+  const pack = {
+    ...makeBasePack([
+      {
+        id: 'fe-a-0101',
+        title: '基数変換と数値表現',
+        links: [
+          { type: 'guide', label: '解説書 第1章', href: '{guideBase}#fe-a-0101' },
+          { type: 'quiz', label: 'この単元を出題', href: '{quizBase}?unit=fe-a-0101' },
+        ],
+      },
+    ]),
+    defaultLinks: {
+      guideBase: 'https://hann451.github.io/fe-exam-site/learn.html',
+      quizBase: 'https://hann451.github.io/fe-exam-site/quiz.html',
+    },
+    defaultMinLine: { label: '科目A 5問', minutes: 5 },
+  };
+  const unit = pack.units[0];
+
+  // Partial override: only guideBase registered in settings -> quizBase uses pack default
+  const partialSettings = {
+    links: {
+      guideBase: 'https://my-notes.example.com/fe-guide.html',
+      quizBase: null,
+    },
+  };
+  const partialLinks = resolveSessionLinks({ unit, settings: partialSettings, pack });
+  assert.deepEqual(
+    partialLinks.map((l) => [l.type, l.href]),
+    [
+      ['guide', 'https://my-notes.example.com/fe-guide.html#fe-a-0101'],
+      ['quiz', 'https://hann451.github.io/fe-exam-site/quiz.html?unit=fe-a-0101'],
+    ]
+  );
+
+  // Full override: both registered in settings -> settings win for both unit and minimal line
+  const fullSettings = {
+    links: {
+      guideBase: 'https://custom.example.com/guide',
+      quizBase: 'https://custom.example.com/quiz',
+    },
+  };
+  const fullLinks = resolveSessionLinks({ unit, settings: fullSettings, pack });
+  assert.deepEqual(
+    fullLinks.map((l) => [l.type, l.href]),
+    [
+      ['guide', 'https://custom.example.com/guide#fe-a-0101'],
+      ['quiz', 'https://custom.example.com/quiz?unit=fe-a-0101'],
+    ]
+  );
+  assert.equal(
+    resolveMinLineHref({ settings: fullSettings, pack }),
+    'https://custom.example.com/quiz'
+  );
+
+  // Explicit settings.minLine.url beats settings.links.quizBase and pack.defaultLinks.quizBase
+  assert.equal(
+    resolveMinLineHref({
+      settings: {
+        ...fullSettings,
+        minLine: { url: 'https://custom.example.com/minline-5q' },
+      },
+      pack,
+    }),
+    'https://custom.example.com/minline-5q'
+  );
+
+  // Pack defaultMinLine.url beats settings.links.quizBase and pack.defaultLinks.quizBase
+  const packWithMinUrl = {
+    ...pack,
+    defaultMinLine: {
+      label: '科目A 5問',
+      minutes: 5,
+      url: '{quizBase}?mode=quick5',
+    },
+  };
+  assert.equal(
+    resolveMinLineHref({ settings: {}, pack: packWithMinUrl }),
+    'https://hann451.github.io/fe-exam-site/quiz.html?mode=quick5'
+  );
+  assert.equal(
+    resolveMinLineHref({ settings: fullSettings, pack: packWithMinUrl }),
+    'https://custom.example.com/quiz?mode=quick5'
+  );
+});
+
+test('Brief 8: validatePack enforces https:-only scheme for defaultLinks and runtime ignores non-https defaults', () => {
+  // Valid https: defaultLinks passes
+  assert.ok(
+    validatePack({
+      ...makeBasePack([]),
+      defaultLinks: {
+        guideBase: 'https://example.com/learn.html',
+        quizBase: 'https://example.com/quiz.html',
+      },
+    })
+  );
+
+  // Empty/null entries in defaultLinks pass
+  assert.ok(
+    validatePack({
+      ...makeBasePack([]),
+      defaultLinks: {
+        guideBase: '',
+        quizBase: null,
+      },
+    })
+  );
+
+  // Non-object defaultLinks throws
+  assert.throws(
+    () => validatePack({ ...makeBasePack([]), defaultLinks: ['https://example.com'] }),
+    /defaultLinks must be an object/i
+  );
+  assert.throws(
+    () => validatePack({ ...makeBasePack([]), defaultLinks: 'https://example.com' }),
+    /defaultLinks must be an object/i
+  );
+
+  // Disallowed schemes (including http:, javascript:, data:, obsidian:, file:) throw
+  const badDefaultUrls = [
+    'http://example.com/learn.html',
+    'javascript:alert(1)',
+    'JaVaScRiPt:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'obsidian://open?vault=Study&file=Note',
+    'file:///etc/passwd',
+    'https://',
+    12345,
+  ];
+  for (const bad of badDefaultUrls) {
+    assert.equal(sanitizeHttpsHref(bad), null, `Expected sanitizeHttpsHref rejected: ${String(bad)}`);
+    assert.throws(
+      () =>
+        validatePack({
+          ...makeBasePack([]),
+          defaultLinks: { guideBase: bad },
+        }),
+      /disallowed link scheme in defaultLinks\.guideBase/i
+    );
+    assert.throws(
+      () =>
+        validatePack({
+          ...makeBasePack([]),
+          defaultLinks: { quizBase: bad },
+        }),
+      /disallowed link scheme in defaultLinks\.quizBase/i
+    );
+  }
+
+  // Runtime defense: even if an unvalidated pack has non-https defaultLinks, resolveEffectiveLinks drops them
+  const eff = resolveEffectiveLinks(
+    {},
+    {
+      defaultLinks: {
+        guideBase: 'obsidian://open?vault=V&file=F',
+        quizBase: 'http://insecure.example/quiz',
+      },
+    }
+  );
+  assert.equal(eff.guideBase, null);
+  assert.equal(eff.quizBase, null);
 });

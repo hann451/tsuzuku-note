@@ -1,4 +1,9 @@
-import { resolveTrackLabel, sanitizeAllowedHref, validatePack } from '../../content/loader.js';
+import {
+  resolveTrackLabel,
+  sanitizeAllowedHref,
+  sanitizeHttpsHref,
+  validatePack,
+} from '../../content/loader.js';
 import { formatTimeHHMM } from '../../domain/daykey.js';
 import {
   importBackupText,
@@ -226,7 +231,10 @@ export function renderSettingsScreen(
     minUrlInput.id = 'set-minline-url';
     minUrlInput.type = 'url';
     minUrlInput.className = 'text-input';
-    minUrlInput.placeholder = t('settings.minLineUrlPlaceholder');
+    minUrlInput.placeholder =
+      sanitizeAllowedHref(pack?.defaultMinLine?.url) ||
+      sanitizeHttpsHref(pack?.defaultLinks?.quizBase) ||
+      t('settings.minLineUrlPlaceholder');
     minUrlInput.value = settings.minLine?.url || '';
     minUrlInput.addEventListener('change', async () => {
       const raw = minUrlInput.value.trim();
@@ -297,11 +305,34 @@ export function renderSettingsScreen(
   {
     const { sec, card } = createGroup(t('settings.groupLinks'));
     const links = settings.links || {};
+    const packDefaultQuiz = sanitizeHttpsHref(pack?.defaultLinks?.quizBase);
+    const packDefaultGuide = sanitizeHttpsHref(pack?.defaultLinks?.guideBase);
 
     const fields = [
-      { key: 'quizBase', id: 'set-link-quiz', label: t('settings.quizBase'), type: 'url', ph: t('settings.urlPlaceholder') },
-      { key: 'guideBase', id: 'set-link-guide', label: t('settings.guideBase'), type: 'url', ph: t('settings.urlPlaceholder') },
-      { key: 'obsidianVault', id: 'set-link-vault', label: t('settings.obsidianVault'), type: 'text', ph: t('settings.obsidianVaultPlaceholder') },
+      {
+        key: 'quizBase',
+        id: 'set-link-quiz',
+        label: t('settings.quizBase'),
+        type: 'url',
+        ph: packDefaultQuiz || t('settings.urlPlaceholder'),
+        hint: packDefaultQuiz ? t('settings.linkDefaultValue', { url: packDefaultQuiz }) : null,
+      },
+      {
+        key: 'guideBase',
+        id: 'set-link-guide',
+        label: t('settings.guideBase'),
+        type: 'url',
+        ph: packDefaultGuide || t('settings.urlPlaceholder'),
+        hint: packDefaultGuide ? t('settings.linkDefaultValue', { url: packDefaultGuide }) : null,
+      },
+      {
+        key: 'obsidianVault',
+        id: 'set-link-vault',
+        label: t('settings.obsidianVault'),
+        type: 'text',
+        ph: t('settings.obsidianVaultPlaceholder'),
+        hint: null,
+      },
     ];
 
     for (const f of fields) {
@@ -331,8 +362,13 @@ export function renderSettingsScreen(
         const val = raw || null;
         await patchNestedSetting('links', { [f.key]: val }, { refresh: false, toast: true });
       });
-      card.appendChild(createFieldRow(f.id, f.label, inp));
+      card.appendChild(createFieldRow(f.id, f.label, inp, { hint: f.hint }));
     }
+
+    const linksHint = document.createElement('p');
+    linksHint.className = 't-footnote settings-card-footnote';
+    linksHint.textContent = t('settings.linksDefaultHint');
+    card.appendChild(linksHint);
 
     page.appendChild(sec);
   }

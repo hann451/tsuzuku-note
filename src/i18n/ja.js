@@ -360,6 +360,8 @@ export const strings = {
     groupLinks: 'リンク先',
     quizBase: 'クイズURL',
     guideBase: '解説書URL',
+    linksDefaultHint: '未登録の場合はパックの初期リンクを使います',
+    linkDefaultValue: '初期値: {url}',
     obsidianVault: 'Obsidian保管庫名',
     obsidianVaultPlaceholder: '例: StudyVault',
     urlPlaceholder: 'https://...',

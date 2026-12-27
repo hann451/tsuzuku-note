@@ -226,11 +226,11 @@ function createUnitDetailContent({
   addKv(t('detail.totalTimeLabel'), formatDurationJa(progress?.totalMin || 0));
   wrap.appendChild(kv);
 
-  // Resolved links ({guideBase} / {quizBase}; omit unresolved)
+  // Resolved links ({guideBase} / {quizBase}; settings.links > pack.defaultLinks)
   const linksSettings = settings?.links || {};
   const resolvedLinks = [];
   for (const link of unit.links || []) {
-    const href = resolveLinkHref(link.href, linksSettings);
+    const href = resolveLinkHref(link.href, linksSettings, pack);
     if (!href) continue;
     resolvedLinks.push({ ...link, href });
   }
