@@ -4,6 +4,46 @@ import { t } from '../../i18n/ja.js';
 const REDUCED_MOTION = () =>
   globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
 
+const KEYBOARD_LIFT_THRESHOLD_PX = 120;
+const PINCH_ZOOM_MAX_SCALE = 1.01;
+const EDITABLE_SELECTOR = 'input, textarea, select, [contenteditable]';
+
+/**
+ * Determine whether an element is an editable field inside the sheet panel.
+ */
+export function isEditableInPanel(el, panel) {
+  if (!el || !panel) return false;
+  if (typeof panel.contains === 'function' && !panel.contains(el)) return false;
+  if (el.isContentEditable) return true;
+  if (typeof el.matches === 'function' && el.matches(EDITABLE_SELECTOR)) return true;
+  const tag = typeof el.tagName === 'string' ? el.tagName.toLowerCase() : '';
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  if (typeof el.hasAttribute === 'function' && el.hasAttribute('contenteditable')) return true;
+  return false;
+}
+
+/**
+ * Compute keyboard lift offset (px) for the bottom sheet.
+ * Returns 0 unless an input inside the panel is focused, viewport is not pinch-zoomed,
+ * and the obscured viewport height exceeds 120px (ignoring Safari toolbar transitions).
+ */
+export function computeKeyboardLift({ innerHeight, vv, activeElement, panel }) {
+  if (!vv) return 0;
+  if (!isEditableInPanel(activeElement, panel)) return 0;
+  const scale = typeof vv.scale === 'number' ? vv.scale : 1;
+  if (scale >= PINCH_ZOOM_MAX_SCALE) return 0;
+  const diff = innerHeight - vv.height - (vv.offsetTop || 0);
+  return diff > KEYBOARD_LIFT_THRESHOLD_PX ? Math.round(diff) : 0;
+}
+
+function isSheetDebugEnabled() {
+  try {
+    return new URLSearchParams(window.location?.search || '').get('debug') === 'sheet';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Open a native <dialog> bottom sheet with Escape/backdrop dismissal and visualViewport keyboard lift.
  */
@@ -20,6 +60,7 @@ export function openSheet({
 
   const panel = document.createElement('div');
   panel.className = 'sheet-panel';
+  panel.setAttribute('tabindex', '-1');
 
   const handle = document.createElement('div');
   handle.className = 'sheet-handle';
@@ -48,6 +89,13 @@ export function openSheet({
     panel.appendChild(header);
   }
 
+  let debugEl = null;
+  if (isSheetDebugEnabled()) {
+    debugEl = document.createElement('pre');
+    debugEl.className = 'sheet-debug';
+    panel.appendChild(debugEl);
+  }
+
   const body = document.createElement('div');
   body.className = 'sheet-body';
   if (typeof content === 'function') {
@@ -60,29 +108,63 @@ export function openSheet({
   dialog.appendChild(panel);
   document.body.appendChild(dialog);
 
-  // Lift sheet above software keyboard using visualViewport (Design 1-2a, 4-3)
-  function syncViewport() {
+  function updateDebug() {
+    if (!debugEl) return;
     const vv = window.visualViewport;
-    if (!vv) return;
-    const keyboardHeight = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
-    panel.style.marginBottom = keyboardHeight > 0 ? `${keyboardHeight}px` : '';
+    const rect = dialog.getBoundingClientRect();
+    const pRect = panel.getBoundingClientRect();
+    debugEl.textContent = [
+      `innerHeight=${window.innerHeight}`,
+      vv
+        ? `vv.height=${Math.round(vv.height)} vv.offsetTop=${Math.round(vv.offsetTop)} vv.scale=${vv.scale}`
+        : 'vv=none',
+      `panel.style.bottom=${panel.style.bottom || '0px (css)'} panel.rect.bottom=${Math.round(pRect.bottom)}`,
+      `dialog.rect=t:${Math.round(rect.top)} b:${Math.round(rect.bottom)} w:${Math.round(rect.width)} h:${Math.round(rect.height)}`,
+    ].join('\n');
+  }
+
+  // Lift sheet above software keyboard using visualViewport (Design 1-2a, 4-3)
+  let rafId = 0;
+  function syncViewport() {
+    rafId = 0;
+    const keyboardHeight = computeKeyboardLift({
+      innerHeight: window.innerHeight,
+      vv: window.visualViewport,
+      activeElement: document.activeElement,
+      panel,
+    });
+    panel.style.bottom = keyboardHeight > 0 ? `${keyboardHeight}px` : '';
+    updateDebug();
+  }
+
+  function scheduleSyncViewport() {
+    if (rafId) return;
+    rafId = window.requestAnimationFrame(syncViewport);
   }
 
   if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', syncViewport);
-    window.visualViewport.addEventListener('scroll', syncViewport);
+    window.visualViewport.addEventListener('resize', scheduleSyncViewport);
+    window.visualViewport.addEventListener('scroll', scheduleSyncViewport);
   }
+  panel.addEventListener('focusin', scheduleSyncViewport);
+  panel.addEventListener('focusout', scheduleSyncViewport);
 
   let closed = false;
   function cleanup(reason) {
-    if (window.visualViewport) {
-      window.visualViewport.removeEventListener('resize', syncViewport);
-      window.visualViewport.removeEventListener('scroll', syncViewport);
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
     }
+    if (window.visualViewport) {
+      window.visualViewport.removeEventListener('resize', scheduleSyncViewport);
+      window.visualViewport.removeEventListener('scroll', scheduleSyncViewport);
+    }
+    panel.removeEventListener('focusin', scheduleSyncViewport);
+    panel.removeEventListener('focusout', scheduleSyncViewport);
     if (dialog.open) dialog.close();
     dialog.remove();
     if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
-      prevFocus.focus();
+      prevFocus.focus({ preventScroll: true });
     }
     if (onClose) onClose(reason);
   }
@@ -110,7 +192,11 @@ export function openSheet({
   });
 
   dialog.showModal();
-  syncViewport();
+  panel.focus({ preventScroll: true });
+  if (debugEl) {
+    window.requestAnimationFrame(updateDebug);
+    panel.addEventListener('animationend', updateDebug, { once: true });
+  }
 
   return { dialog, panel, body, close };
 }

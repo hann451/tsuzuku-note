@@ -706,23 +706,23 @@ textarea::placeholder {
 
 /* Bottom Sheet (<dialog>, Design 3-2, 3-3, 4-3) */
 dialog.sheet-dialog {
+  position: fixed;
+  inset: 0;
   margin: 0;
   padding: 0;
   border: 0;
   max-width: none;
   max-height: none;
-  width: 100%;
-  height: 100dvh;
+  width: auto;
+  height: auto;
   background: transparent;
   color: var(--ink);
   overflow: hidden;
   display: none;
-  align-items: flex-end;
-  justify-content: center;
 }
 
 dialog.sheet-dialog[open] {
-  display: flex;
+  display: block;
 }
 
 dialog.sheet-dialog::backdrop {
@@ -730,9 +730,14 @@ dialog.sheet-dialog::backdrop {
 }
 
 .sheet-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  margin-inline: auto;
   width: 100%;
   max-width: 560px;
-  max-height: 85dvh;
+  max-height: 85%;
   background-color: var(--surface);
   border-top: 1px solid var(--line);
   border-radius: var(--r-sheet) var(--r-sheet) 0 0;
@@ -742,7 +747,24 @@ dialog.sheet-dialog::backdrop {
   padding-bottom: env(safe-area-inset-bottom);
   transform: translateY(0);
   animation: sheet-enter var(--dur-sheet-open) var(--ease-out);
-  will-change: transform;
+}
+
+.sheet-panel:focus {
+  outline: none;
+}
+
+.sheet-debug {
+  margin: 0 var(--s-4) var(--s-2);
+  padding: var(--s-2);
+  border-radius: var(--r-card);
+  border: 1px solid var(--line);
+  background-color: var(--bg);
+  color: var(--ink-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 .sheet-dialog.is-closing .sheet-panel {
@@ -800,6 +822,7 @@ dialog.sheet-dialog::backdrop {
 .sheet-body {
   padding: var(--s-4);
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: var(--s-4);
