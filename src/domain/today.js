@@ -569,6 +569,7 @@ export function computeTodaySections({
   tasks = [],
   todos = [],
   unitProgress = [],
+  quizAttempts = [],
   pack = null,
   dayLog = null,
   settings = {},
@@ -772,7 +773,12 @@ export function computeTodaySections({
     }
 
     const pickedUnitIds = new Set();
-    const reviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId);
+    const validUnitIds = new Set(pack.units.map((u) => u.id));
+    const reviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId, {
+      quizAttempts,
+      dayStartHour: effectiveDayStartHour,
+      validUnitIds,
+    });
     dueReviewCount = reviewQueue.length;
     const unitMap = new Map(pack.units.map((u) => [u.id, u]));
 
@@ -795,6 +801,8 @@ export function computeTodaySections({
           ref: { type: 'unit', id: unit.id, packId: pack.packId },
           title: unit.title,
           isReview: true,
+          reviewReasons: Array.isArray(rq.reasons) ? rq.reasons.slice() : ['due'],
+          quizWrongCount: rq.quizWrongCount || 0,
           badge,
           dueOn: rq.dueOn,
           unit,

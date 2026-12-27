@@ -20,6 +20,7 @@ import {
 import { summarizeDemoData } from '../../domain/demo.js';
 import { createId } from '../../domain/id.js';
 import { prepareExportPackage, runPreparedExport } from '../../domain/export.js';
+import { countQuizAttemptsOnDay, MIN_LINE_QUIZ_THRESHOLD } from '../../domain/quiz.js';
 import { applyReviewRating } from '../../domain/review.js';
 import {
   countUnexportedSessions,
@@ -45,6 +46,7 @@ import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
 import { attachLongPress } from '../press.js';
 import { createChip, createChipGroup } from '../components/chip.js';
 import { createRow } from '../components/row.js';
+import { openQuizImportSheet } from '../components/quiz-import.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
@@ -858,7 +860,7 @@ export function renderTodayScreen(
   }
 ) {
   const snap = store.snapshot();
-  const { tasks, todos = [], sessions, unitProgress, dayLogs, settings, meta } = snap;
+  const { tasks, todos = [], sessions, unitProgress, quizAttempts = [], dayLogs, settings, meta } = snap;
   const now = new Date();
   const dayStartHour = settings?.dayStartHour ?? 4;
   const todayKey = getDayKey(now, dayStartHour);
@@ -866,12 +868,14 @@ export function renderTodayScreen(
   const showPrevDayNote = isBeforeDayStart(now, dayStartHour);
   const dayLog = getOrCreateDayLog(dayLogs, todayKey);
   const mapTabLabel = resolveMapTabLabel(pack, settings);
+  const todayQuizCount = countQuizAttemptsOnDay(quizAttempts, todayKey, dayStartHour);
 
   const resumeCard = computeResumeCard({ sessions, tasks, unitProgress, pack });
   const sections = computeTodaySections({
     tasks,
     todos,
     unitProgress,
+    quizAttempts,
     pack,
     dayLog,
     settings,
@@ -1783,15 +1787,17 @@ export function renderTodayScreen(
           if (item.isReview) {
             const subEl = document.createElement('span');
             subEl.className = 'row-subtitle tabular';
-            if (item.badge === 'overdue') {
+            const reasons = Array.isArray(item.reviewReasons) ? item.reviewReasons : ['due'];
+            if (reasons.includes('quiz_wrong')) {
+              const qb = document.createElement('span');
+              qb.className = 'badge badge--solid';
+              qb.textContent = t('today.badgeQuizWrong');
+              subEl.appendChild(qb);
+            }
+            if (reasons.includes('due')) {
               const b = document.createElement('span');
-              b.className = 'badge badge--solid';
-              b.textContent = t('today.badgeOverdue');
-              subEl.appendChild(b);
-            } else {
-              const b = document.createElement('span');
-              b.className = 'badge badge--outline';
-              b.textContent = t('today.badgeReview');
+              b.className = item.badge === 'overdue' ? 'badge badge--solid' : 'badge badge--outline';
+              b.textContent = item.badge === 'overdue' ? t('today.badgeOverdue') : t('today.badgeReviewDue');
               subEl.appendChild(b);
             }
             if (item.dueOn) {
@@ -1890,6 +1896,21 @@ export function renderTodayScreen(
         }
         compDetails.appendChild(compUl);
         sec.appendChild(compDetails);
+      }
+
+      // Fallback clipboard import button for environments where localStorage isn't shared (e.g. iOS standalone PWA)
+      if (standalone || quizAttempts.length === 0) {
+        const importWrap = document.createElement('div');
+        importWrap.className = 'quiz-import-inline-wrap';
+        const importBtn = document.createElement('button');
+        importBtn.type = 'button';
+        importBtn.className = 'text-link-btn pressable';
+        importBtn.textContent = t('today.quizImportLink');
+        importBtn.addEventListener('click', () => {
+          openQuizImportSheet({ store, pack, onImported: () => onRefresh() });
+        });
+        importWrap.appendChild(importBtn);
+        sec.appendChild(importWrap);
       }
 
       rightCol.appendChild(sec);
@@ -2047,6 +2068,21 @@ export function renderTodayScreen(
         sec.appendChild(compDetails);
       }
 
+      // Fallback clipboard import button for environments where localStorage isn't shared (e.g. iOS standalone PWA)
+      if (standalone || quizAttempts.length === 0) {
+        const importWrap = document.createElement('div');
+        importWrap.className = 'quiz-import-inline-wrap';
+        const importBtn = document.createElement('button');
+        importBtn.type = 'button';
+        importBtn.className = 'text-link-btn pressable';
+        importBtn.textContent = t('today.quizImportLink');
+        importBtn.addEventListener('click', () => {
+          openQuizImportSheet({ store, pack, onImported: () => onRefresh() });
+        });
+        importWrap.appendChild(importBtn);
+        sec.appendChild(importWrap);
+      }
+
       rightCol.appendChild(sec);
     }
 
@@ -2068,6 +2104,41 @@ export function renderTodayScreen(
   minH2.textContent = t('today.minLineHeading');
   minHead.appendChild(minH2);
   minLineSec.appendChild(minHead);
+
+  // 1-tap minimal-line suggestion when >= 5 quiz attempts answered today (never auto-records)
+  if (todayQuizCount >= MIN_LINE_QUIZ_THRESHOLD && !dayLog.minLineDone) {
+    const promptBox = document.createElement('div');
+    promptBox.className = 'quiz-minline-prompt tabular';
+    promptBox.setAttribute('role', 'status');
+
+    const promptText = document.createElement('p');
+    promptText.className = 'quiz-minline-prompt-text';
+    promptText.textContent = t('today.quizMinLinePrompt', { count: todayQuizCount });
+
+    const recBtn = document.createElement('button');
+    recBtn.type = 'button';
+    recBtn.className = 'btn btn-primary btn-sm pressable';
+    recBtn.textContent = t('today.quizMinLineRecordBtn');
+    recBtn.addEventListener('click', async () => {
+      try {
+        await setDayLogMinLineDone(store, todayKey, true);
+        onRefresh();
+        showToast(t('today.toastMinLineDone'), {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 4000,
+          onAction: async () => {
+            await setDayLogMinLineDone(store, todayKey, false);
+            onRefresh();
+          },
+        });
+      } catch {
+        showToast(t('common.storageFullError'));
+      }
+    });
+
+    promptBox.append(promptText, recBtn);
+    minLineSec.appendChild(promptBox);
+  }
 
   const minLabel =
     settings?.minLine?.label ||

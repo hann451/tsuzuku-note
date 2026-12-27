@@ -9,7 +9,7 @@
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-8b7d3a58e1';
+const SHELL_CACHE = 'shell-7030a5c2cb';
 const CONTENT_CACHE = 'content-d025cdd3ad';
 
 const SHELL_ASSETS = [
@@ -29,6 +29,7 @@ const SHELL_ASSETS = [
   './src/domain/id.js',
   './src/domain/markdown.js',
   './src/domain/plan.js',
+  './src/domain/quiz.js',
   './src/domain/review.js',
   './src/domain/session.js',
   './src/domain/streak.js',
@@ -43,6 +44,7 @@ const SHELL_ASSETS = [
   './src/ui/components/chip.js',
   './src/ui/components/heatmap.js',
   './src/ui/components/minibar.js',
+  './src/ui/components/quiz-import.js',
   './src/ui/components/row.js',
   './src/ui/components/segmented.js',
   './src/ui/components/sheet.js',

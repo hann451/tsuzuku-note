@@ -20,6 +20,7 @@ import {
 import { t } from '../../i18n/ja.js';
 import { isDevMode } from '../../router.js';
 import { createIcon } from '../icon.js';
+import { openQuizImportSheet } from '../components/quiz-import.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
@@ -935,6 +936,40 @@ export function renderSettingsScreen(
 
     // 読み込む › (opens sheet with File & Paste options)
     card.appendChild(createLinkRow(t('settings.importOpen'), '', openImportOptionsSheet));
+
+    // クイズ結果を取り込む › (TQR1: clipboard transfer code)
+    const activeQuizCount = (snap.quizAttempts || []).filter((a) => a && !a.deletedAt).length;
+    card.appendChild(
+      createLinkRow(
+        t('quiz.settingsImportRow'),
+        activeQuizCount > 0 ? t('quiz.settingsImportCount', { count: activeQuizCount }) : '',
+        () => openQuizImportSheet({ store, pack, onImported: () => onRefresh() })
+      )
+    );
+
+    if (activeQuizCount > 0) {
+      const clearQuizRow = document.createElement('div');
+      clearQuizRow.className = 'settings-field-row';
+      const clearQuizBtn = document.createElement('button');
+      clearQuizBtn.type = 'button';
+      clearQuizBtn.className = 'btn btn-ghost pressable';
+      clearQuizBtn.textContent = t('quiz.settingsClearBtn');
+      clearQuizBtn.addEventListener('click', () => {
+        openAlertDialog({
+          title: t('quiz.settingsClearTitle'),
+          body: t('quiz.settingsClearBody', { count: activeQuizCount }),
+          confirmLabel: t('quiz.settingsClearConfirm'),
+          tone: 'danger',
+          onConfirm: async () => {
+            await store.clearQuizAttempts();
+            showToast(t('quiz.toastCleared'));
+            onRefresh();
+          },
+        });
+      });
+      clearQuizRow.appendChild(clearQuizBtn);
+      card.appendChild(clearQuizRow);
+    }
 
     // Pre-import undo row (when applicable)
     const preImportBackup = store.getPreImportBackup ? store.getPreImportBackup() : null;

@@ -7,15 +7,23 @@ import {
   formatShortDateJa,
   getDayKey,
 } from '../../domain/daykey.js';
+import {
+  computeQuizStatsByUnit,
+  extractFeSiteQuestionNumbers,
+  resolveVisualHrefForUnit,
+  resolveWrongQuizHref,
+} from '../../domain/quiz.js';
 import { computeReviewQueue, REVIEW_INTERVALS } from '../../domain/review.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createUnitStatusIcon } from '../icon.js';
+import { createChip, createChipGroup } from '../components/chip.js';
 import { createSegmented } from '../components/segmented.js';
 import { openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
 let activeSubjectId = null;
 let selectedUnitId = null;
+let activeQuizFilter = 'all';
 
 function isSplitLayout() {
   return globalThis.matchMedia?.('(min-width: 600px)')?.matches ?? false;
@@ -32,9 +40,28 @@ function formatLastStudied(iso, todayKey, dayStartHour) {
   return t('time.daysAgo', { days: delta });
 }
 
+function formatQuizSummaryLine(quizStats) {
+  if (!quizStats || quizStats.total <= 0) return null;
+  if (quizStats.lastDayKey) {
+    return t('quiz.rowSummaryWithDate', {
+      total: quizStats.total,
+      correct: quizStats.correct,
+      accuracy: quizStats.accuracy,
+      date: formatShortDateJa(quizStats.lastDayKey),
+    });
+  }
+  return t('quiz.rowSummary', {
+    total: quizStats.total,
+    correct: quizStats.correct,
+    accuracy: quizStats.accuracy,
+  });
+}
+
 function buildUnitRowElement({
   unit,
   progress,
+  quizStats = null,
+  reviewReasons = null,
   todayKey,
   dayStartHour,
   isSelected,
@@ -72,8 +99,12 @@ function buildUnitRowElement({
   titleEl.textContent = unit.title;
   textWrap.appendChild(titleEl);
 
-  // Subtitle: status · last studied · next review
+  // Subtitle: status · quiz summary · last studied · next review
   const subParts = [statusLabel];
+  const quizLine = formatQuizSummaryLine(quizStats);
+  if (quizLine) {
+    subParts.push(quizLine);
+  }
   const lastWhen = formatLastStudied(progress?.lastStudiedAt, todayKey, dayStartHour);
   if (lastWhen) {
     subParts.push(t('map.lastStudied', { when: lastWhen }));
@@ -92,10 +123,24 @@ function buildUnitRowElement({
   main.appendChild(textWrap);
   btn.appendChild(main);
 
-  // Right meta: due badge only when due/overdue + chevron
+  // Right meta: review reason / due badge / quiz status label + chevron
   const meta = document.createElement('span');
   meta.className = 'row-meta';
-  if (progress?.review?.dueOn && (status === 'reviewing' || status === 'learning')) {
+  const hasQuizWrongReason = Array.isArray(reviewReasons) && reviewReasons.includes('quiz_wrong');
+  const hasDueReason = Array.isArray(reviewReasons) && reviewReasons.includes('due');
+
+  if (isDueSection && hasQuizWrongReason) {
+    const b = document.createElement('span');
+    b.className = 'row-meta-badge badge--solid';
+    b.textContent = t('today.badgeQuizWrong');
+    meta.appendChild(b);
+  }
+  if (isDueSection && hasDueReason) {
+    const b = document.createElement('span');
+    b.className = 'row-meta-badge';
+    b.textContent = t('today.badgeReviewDue');
+    meta.appendChild(b);
+  } else if (!isDueSection && progress?.review?.dueOn && (status === 'reviewing' || status === 'learning')) {
     const dueOn = progress.review.dueOn;
     if (dueOn < todayKey) {
       const b = document.createElement('span');
@@ -107,12 +152,13 @@ function buildUnitRowElement({
       b.className = 'row-meta-badge';
       b.textContent = t('today.badgeDueToday');
       meta.appendChild(b);
-    } else if (isDueSection) {
-      const b = document.createElement('span');
-      b.className = 'row-meta-badge';
-      b.textContent = t('today.badgeReview');
-      meta.appendChild(b);
     }
+  }
+  if (!isDueSection && quizStats && quizStats.status !== 'unanswered') {
+    const qPill = document.createElement('span');
+    qPill.className = `quiz-status-pill quiz-status-pill--${quizStats.status}`;
+    qPill.textContent = t(`quiz.status.${quizStats.status}`);
+    meta.appendChild(qPill);
   }
   meta.appendChild(createIcon('chevron-right', { size: 16, className: 'icon row-chevron' }));
   btn.appendChild(meta);
@@ -141,6 +187,7 @@ function createStartUnitButton({ unit, pack, onStartSession, closeSheet = null }
 function createUnitDetailContent({
   unit,
   progress,
+  quizStats = null,
   pack,
   settings,
   todayKey,
@@ -211,7 +258,70 @@ function createUnitDetailContent({
     },
   });
   statusField.append(statusLbl, statusSeg.el);
+  if (quizStats && quizStats.suggestedRating != null) {
+    const ratingLabels = t('session.ratingExam');
+    const suggestedLabel = Array.isArray(ratingLabels)
+      ? ratingLabels[quizStats.suggestedRating - 1]
+      : String(quizStats.suggestedRating);
+    const suggestP = document.createElement('p');
+    suggestP.className = 'quiz-detail-suggest';
+    suggestP.textContent = t('quiz.detailSuggestRating', {
+      rating: suggestedLabel,
+      status: t(`quiz.status.${quizStats.status}`),
+    });
+    statusField.appendChild(suggestP);
+  }
   wrap.appendChild(statusField);
+
+  // Quiz result overlay (never mutates unitProgress)
+  if (quizStats && quizStats.total > 0) {
+    const quizBox = document.createElement('div');
+    quizBox.className = 'quiz-detail-box tabular';
+
+    const head = document.createElement('div');
+    head.className = 'quiz-detail-head';
+    const qLbl = document.createElement('span');
+    qLbl.className = 'field-label';
+    qLbl.textContent = t('quiz.detailHeading');
+    const qPill = document.createElement('span');
+    qPill.className = `quiz-status-pill quiz-status-pill--${quizStats.status}`;
+    qPill.textContent = t(`quiz.status.${quizStats.status}`);
+    head.append(qLbl, qPill);
+    quizBox.appendChild(head);
+
+    const statLine = document.createElement('p');
+    statLine.className = 'quiz-detail-stat';
+    statLine.textContent = formatQuizSummaryLine(quizStats);
+    quizBox.appendChild(statLine);
+
+    if (quizStats.unresolvedWrongIds.length > 0) {
+      const nums = extractFeSiteQuestionNumbers(quizStats.unresolvedWrongIds);
+      const displayNums =
+        nums.length > 0
+          ? nums.map((n) => `問${n}`).join('・')
+          : quizStats.unresolvedWrongIds.join(', ');
+      const wrongP = document.createElement('p');
+      wrongP.className = 'quiz-detail-wrong';
+      wrongP.textContent = t('quiz.detailWrongNumbers', { numbers: displayNums });
+      quizBox.appendChild(wrongP);
+
+      const wrongHref = resolveWrongQuizHref(unit.id, quizStats.unresolvedWrongIds, settings, pack);
+      if (wrongHref) {
+        const wrongLink = document.createElement('a');
+        wrongLink.className = 'session-link-btn pressable pressable-surface';
+        wrongLink.href = wrongHref;
+        wrongLink.target = '_blank';
+        wrongLink.rel = 'noopener noreferrer';
+        wrongLink.append(
+          document.createTextNode(t('quiz.detailSolveWrongBtn', { count: nums.length })),
+          createIcon('arrow-up-right', { size: 16 })
+        );
+        quizBox.appendChild(wrongLink);
+      }
+    }
+
+    wrap.appendChild(quizBox);
+  }
 
   // UX §9 B6: Place links ABOVE key-value info
   const linksSettings = settings?.links || {};
@@ -220,6 +330,14 @@ function createUnitDetailContent({
     const href = resolveLinkHref(link.href, linksSettings, pack);
     if (!href) continue;
     resolvedLinks.push({ ...link, href });
+  }
+  const visualHref = resolveVisualHrefForUnit(unit.id, settings, pack);
+  if (visualHref) {
+    resolvedLinks.push({
+      type: 'visual',
+      label: t('quiz.detailVisualBtn'),
+      href: visualHref,
+    });
   }
 
   if (resolvedLinks.length > 0) {
@@ -299,7 +417,7 @@ export function renderMapScreen(
   { store, pack, onStartSession, onNavigate, onRefresh }
 ) {
   const snap = store.snapshot();
-  const { unitProgress, settings } = snap;
+  const { unitProgress, quizAttempts = [], settings } = snap;
   const dayStartHour = settings?.dayStartHour ?? 4;
   const todayKey = getDayKey(new Date(), dayStartHour);
 
@@ -336,7 +454,13 @@ export function renderMapScreen(
     }
   }
 
-  const allReviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId);
+  const validUnitIds = new Set(pack.units.map((u) => u.id));
+  const quizStatsByUnit = computeQuizStatsByUnit(quizAttempts, { dayStartHour });
+  const allReviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId, {
+    quizAttempts,
+    dayStartHour,
+    validUnitIds,
+  });
   const masteredCount = pack.units.filter(
     (u) => progressByUnit.get(u.id)?.status === 'mastered'
   ).length;
@@ -404,10 +528,49 @@ export function renderMapScreen(
     container.appendChild(segWrap);
   }
 
-  const subjectUnits = pack.units
+  const allSubjectUnits = pack.units
     .filter((u) => subjects.length === 1 || u.subject === activeSubjectId)
     .slice()
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+
+  const wrongSubjectCount = allSubjectUnits.filter((u) => {
+    const qs = quizStatsByUnit.get(u.id);
+    return qs && (qs.unresolvedWrongIds.length > 0 || qs.status === 'needs_review');
+  }).length;
+
+  // Filter chips: すべて / 間違えた単元
+  {
+    const filterWrap = document.createElement('div');
+    filterWrap.className = 'map-filter-bar';
+    const allChip = createChip({
+      label: `${t('map.filterAll')} (${allSubjectUnits.length})`,
+      selected: activeQuizFilter === 'all',
+      onClick: () => {
+        if (activeQuizFilter === 'all') return;
+        activeQuizFilter = 'all';
+        onRefresh();
+      },
+    });
+    const wrongChip = createChip({
+      label: `${t('map.filterWrong')} (${wrongSubjectCount})`,
+      selected: activeQuizFilter === 'wrong',
+      onClick: () => {
+        if (activeQuizFilter === 'wrong') return;
+        activeQuizFilter = 'wrong';
+        onRefresh();
+      },
+    });
+    filterWrap.appendChild(createChipGroup([allChip, wrongChip]));
+    container.appendChild(filterWrap);
+  }
+
+  const subjectUnits =
+    activeQuizFilter === 'wrong'
+      ? allSubjectUnits.filter((u) => {
+          const qs = quizStatsByUnit.get(u.id);
+          return qs && (qs.unresolvedWrongIds.length > 0 || qs.status === 'needs_review');
+        })
+      : allSubjectUnits;
 
   const subjectUnitMap = new Map(subjectUnits.map((u) => [u.id, u]));
   const subjectReviewQueue = allReviewQueue.filter((rq) => subjectUnitMap.has(rq.unitId));
@@ -441,6 +604,7 @@ export function renderMapScreen(
         createUnitDetailContent({
           unit,
           progress: progressByUnit.get(unit.id) || null,
+          quizStats: quizStatsByUnit.get(unit.id) || null,
           pack,
           settings,
           todayKey,
@@ -484,6 +648,8 @@ export function renderMapScreen(
         buildUnitRowElement({
           unit,
           progress: progressByUnit.get(unit.id) || null,
+          quizStats: quizStatsByUnit.get(unit.id) || null,
+          reviewReasons: rq.reasons || ['due'],
           todayKey,
           dayStartHour,
           isSelected: isSplitLayout() && selectedUnit?.id === unit.id,
@@ -514,10 +680,20 @@ export function renderMapScreen(
   );
   const anyFieldOpen = openFlags.some(Boolean);
 
+  if (activeQuizFilter === 'wrong' && subjectUnits.length === 0) {
+    const emptyCard = document.createElement('div');
+    emptyCard.className = 'state-card';
+    const p = document.createElement('p');
+    p.className = 'state-card-text';
+    p.textContent = t('map.filterWrongEmpty');
+    emptyCard.appendChild(p);
+    listPane.appendChild(emptyCard);
+  }
+
   fieldEntries.forEach(([fieldName, unitsInField], idx) => {
     const details = document.createElement('details');
     details.className = 'collapse-details section-block field-section';
-    details.open = anyFieldOpen ? openFlags[idx] : idx === 0;
+    details.open = activeQuizFilter === 'wrong' ? true : (anyFieldOpen ? openFlags[idx] : idx === 0);
 
     const summary = document.createElement('summary');
     summary.className = 'collapse-summary field-summary sticky-field-heading pressable';
@@ -540,6 +716,7 @@ export function renderMapScreen(
         buildUnitRowElement({
           unit,
           progress: progressByUnit.get(unit.id) || null,
+          quizStats: quizStatsByUnit.get(unit.id) || null,
           todayKey,
           dayStartHour,
           isSelected: isSplitLayout() && selectedUnit?.id === unit.id,
@@ -564,6 +741,7 @@ export function renderMapScreen(
       createUnitDetailContent({
         unit: selectedUnit,
         progress: progressByUnit.get(selectedUnit.id) || null,
+        quizStats: quizStatsByUnit.get(selectedUnit.id) || null,
         pack,
         settings,
         todayKey,

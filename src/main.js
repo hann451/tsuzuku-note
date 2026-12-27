@@ -7,6 +7,7 @@ import {
 } from './domain/daykey.js';
 import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { createId } from './domain/id.js';
+import { QUIZ_LOG_KEY, QUIZ_WRONG_KEY, syncQuizAttemptsFromSameOrigin } from './domain/quiz.js';
 import { detectStaleSession } from './domain/session.js';
 import { createSwUpdateManager } from './domain/sw.js';
 import { t } from './i18n/ja.js';
@@ -454,8 +455,21 @@ function checkGlobalStaleSession() {
   });
 }
 
+async function syncExternalQuizLogs({ rerender = false } = {}) {
+  if (!loadedPack) return;
+  try {
+    const res = await syncQuizAttemptsFromSameOrigin(store, loadedPack);
+    if (rerender && res.added > 0) {
+      renderCurrentRoute();
+    }
+  } catch (err) {
+    console.warn('Quiz log sync skipped:', err);
+  }
+}
+
 function handleAppVisible() {
   if (document.visibilityState !== 'visible') return;
+  syncExternalQuizLogs({ rerender: true });
   const snap = store.snapshot();
   const dayStartHour = snap.settings?.dayStartHour ?? 4;
   if (
@@ -482,6 +496,9 @@ async function bootstrap() {
 
   await loadActivePack(settings);
 
+  // Sync same-origin quiz logs (read-only) before initial render
+  await syncExternalQuizLogs({ rerender: false });
+
   // Seed fictional demo data on very first launch
   await seedDemoIfNeeded(store, loadedPack);
 
@@ -498,6 +515,11 @@ async function bootstrap() {
     checkSwUpdateOnVisible();
   });
   window.addEventListener('focus', handleAppVisible);
+  window.addEventListener('storage', (e) => {
+    if (e.key === QUIZ_LOG_KEY || e.key === QUIZ_WRONG_KEY) {
+      syncExternalQuizLogs({ rerender: true });
+    }
+  });
 
   registerServiceWorker();
 }

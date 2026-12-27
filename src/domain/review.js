@@ -1,4 +1,5 @@
 import { addDays, diffDays } from './daykey.js';
+import { computeQuizStatsByUnit } from './quiz.js';
 
 export const REVIEW_INTERVALS = [1, 3, 7, 14, 30];
 
@@ -85,11 +86,20 @@ export function applyReviewRating(currentProgress, rating, todayKey, { markCompl
 }
 
 /**
- * Compute due review queue from unitProgress records (never persisted).
- * Condition: review.dueOn <= todayKey AND status in ('reviewing', 'learning'), sorted by dueOn asc.
+ * Compute due review queue from unitProgress records + optional quizAttempts (never persisted).
+ * Conditions:
+ * 1) review.dueOn <= todayKey AND status in ('reviewing', 'learning') -> reason 'due'
+ * 2) Unresolved wrong quiz attempt whose dayKey < todayKey (next day or later, or legacy unknown date) -> reason 'quiz_wrong'
+ * Sorted by effective dueOn asc, then unitId asc.
  */
-export function computeReviewQueue(unitProgressList, todayKey, packId = null) {
-  const queue = [];
+export function computeReviewQueue(
+  unitProgressList,
+  todayKey,
+  packId = null,
+  { quizAttempts = null, dayStartHour = 4, validUnitIds = null } = {}
+) {
+  const byUnit = new Map();
+
   for (const up of unitProgressList || []) {
     if (!up || up.deletedAt) continue;
     if (packId && up.packId !== packId) continue;
@@ -97,15 +107,57 @@ export function computeReviewQueue(unitProgressList, todayKey, packId = null) {
     const dueOn = up.review?.dueOn;
     if (!dueOn) continue;
     if (dueOn <= todayKey) {
-      queue.push({
+      byUnit.set(up.unitId, {
         unitId: up.unitId,
         packId: up.packId,
         dueOn,
         overdueDays: Math.max(0, diffDays(dueOn, todayKey)),
         stage: typeof up.review?.stage === 'number' ? up.review.stage : 0,
+        reasons: ['due'],
+        reason: 'due',
+        quizWrongCount: 0,
       });
     }
   }
+
+  if (Array.isArray(quizAttempts) && quizAttempts.length > 0) {
+    const statsByUnit = computeQuizStatsByUnit(quizAttempts, { dayStartHour });
+    for (const [unitId, stats] of statsByUnit.entries()) {
+      if (validUnitIds instanceof Set && validUnitIds.size > 0 && !validUnitIds.has(unitId)) {
+        continue;
+      }
+      if (!stats.unresolvedWrongIds.length) continue;
+      // Condition: wrong answer exists and it is the next study day or later (or legacy unknown date)
+      const earliestWrongDay = stats.unresolvedWrongEarliestDayKey;
+      const isNextDayOrLater =
+        earliestWrongDay === '0000-00-00' ||
+        (typeof earliestWrongDay === 'string' && earliestWrongDay < todayKey);
+      if (!isNextDayOrLater) continue;
+
+      const quizDueOn =
+        stats.quizReviewDueOn && stats.quizReviewDueOn !== '0000-00-00'
+          ? stats.quizReviewDueOn
+          : todayKey;
+      const existing = byUnit.get(unitId);
+      if (existing) {
+        existing.reasons.push('quiz_wrong');
+        existing.quizWrongCount = stats.unresolvedWrongIds.length;
+      } else {
+        byUnit.set(unitId, {
+          unitId,
+          packId: packId || null,
+          dueOn: quizDueOn,
+          overdueDays: Math.max(0, diffDays(quizDueOn, todayKey)),
+          stage: 0,
+          reasons: ['quiz_wrong'],
+          reason: 'quiz_wrong',
+          quizWrongCount: stats.unresolvedWrongIds.length,
+        });
+      }
+    }
+  }
+
+  const queue = Array.from(byUnit.values());
   queue.sort((a, b) => {
     if (a.dueOn !== b.dueOn) return a.dueOn < b.dueOn ? -1 : 1;
     return a.unitId < b.unitId ? -1 : a.unitId > b.unitId ? 1 : 0;

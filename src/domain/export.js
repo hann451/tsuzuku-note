@@ -36,7 +36,8 @@ export function validateExportPayload(data) {
     Array.isArray(data.sessions) ||
     Array.isArray(data.unitProgress) ||
     Array.isArray(data.dayLogs) ||
-    Array.isArray(data.todos);
+    Array.isArray(data.todos) ||
+    Array.isArray(data.quizAttempts);
   if (!hasAnyCollection) {
     throw new Error('バックアップ対象のデータが見つかりません');
   }
@@ -133,6 +134,7 @@ export function buildExportPayload(snap, exportedAt = formatLocalISO(new Date())
     unitProgress: Array.isArray(snap?.unitProgress) ? snap.unitProgress : [],
     dayLogs: Array.isArray(snap?.dayLogs) ? snap.dayLogs : [],
     todos: Array.isArray(snap?.todos) ? snap.todos : [],
+    quizAttempts: Array.isArray(snap?.quizAttempts) ? snap.quizAttempts : [],
     settings: snap?.settings || {},
     ...(customPack ? { customPack } : {}),
   };

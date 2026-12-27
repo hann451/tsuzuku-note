@@ -74,6 +74,7 @@ export function createStore(adapter = createLocalAdapter()) {
         unitProgress: adapter.readCollectionSync('unitProgress'),
         dayLogs: adapter.readCollectionSync('dayLogs'),
         todos: adapter.readCollectionSync('todos'),
+        quizAttempts: adapter.readCollectionSync('quizAttempts'),
         settings: adapter.readSettingsSync(),
         meta: adapter.readMetaSync(),
         activeSession: adapter.readActiveSessionSync(),
@@ -254,6 +255,11 @@ export function createStore(adapter = createLocalAdapter()) {
       return backup;
     },
 
+    async clearQuizAttempts() {
+      adapter.writeCollectionSync('quizAttempts', []);
+      emit({ type: 'clearQuizAttempts' });
+    },
+
     async clearAllData({ keepSettings = true, keepCustomPack = true } = {}) {
       adapter.clearAllDataSync();
       if (!keepSettings) {
@@ -296,6 +302,7 @@ export function createStore(adapter = createLocalAdapter()) {
         unitProgress: adapter.readCollectionSync('unitProgress'),
         dayLogs: adapter.readCollectionSync('dayLogs'),
         todos: adapter.readCollectionSync('todos'),
+        quizAttempts: adapter.readCollectionSync('quizAttempts'),
         settings: adapter.readSettingsSync(),
         ...(customPack ? { customPack } : {}),
       };

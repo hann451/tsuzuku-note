@@ -1,0 +1,577 @@
+import { addDays, formatLocalISO, getDayKey } from './daykey.js';
+import { resolveEffectiveLinks, sanitizeAllowedHref, sanitizeHttpsHref } from '../content/loader.js';
+
+export const QUIZ_LOG_KEY = 'fequiz_log_v1';
+export const QUIZ_WRONG_KEY = 'fequiz_wrong_v1';
+export const QUIZ_CODE_PREFIX = 'TQR1:';
+export const QUIZ_SCHEMA = 'tsuzuku.quizResult/v1';
+export const MAX_QUIZ_PAYLOAD_BYTES = 1024 * 1024; // 1MB
+export const MAX_QUIZ_ATTEMPTS = 5000;
+export const MIN_LINE_QUIZ_THRESHOLD = 5;
+
+const QUESTION_ID_RE = /^[a-z0-9-]+:[a-zA-Z0-9_-]{1,64}$/;
+
+/**
+ * Fallback questionId -> unitId map for one-time migration of legacy fequiz_wrong_v1 (IDs 1..110).
+ */
+export const FE_SITE_Q_UNIT_MAP = {
+  1: 'fe-a-0101', 2: 'fe-a-0101', 3: 'fe-a-0101', 4: 'fe-a-0101', 5: 'fe-a-0101',
+  6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102',
+  9: 'fe-a-0103', 10: 'fe-a-0103', 11: 'fe-a-0103',
+  12: 'fe-a-0104', 13: 'fe-a-0104',
+  14: 'fe-a-0202', 15: 'fe-a-0202',
+  16: 'fe-a-0201',
+  17: 'fe-a-0301', 18: 'fe-a-0301', 19: 'fe-a-0301', 20: 'fe-a-0301',
+  21: 'fe-a-0302', 22: 'fe-a-0302', 23: 'fe-a-0302', 24: 'fe-a-0302',
+  25: 'fe-a-0402', 26: 'fe-a-0402', 27: 'fe-a-0402',
+  28: 'fe-a-0401', 29: 'fe-a-0401', 30: 'fe-a-0401',
+  31: 'fe-a-0302', 32: 'fe-a-0302',
+  33: 'fe-a-0602', 34: 'fe-a-0602', 35: 'fe-a-0602', 36: 'fe-a-0602', 37: 'fe-a-0602',
+  38: 'fe-a-0601',
+  39: 'fe-a-0602', 40: 'fe-a-0602', 41: 'fe-a-0602',
+  42: 'fe-a-0601', 43: 'fe-a-0601', 44: 'fe-a-0601', 45: 'fe-a-0601', 46: 'fe-a-0601', 47: 'fe-a-0601',
+  48: 'fe-a-0501', 49: 'fe-a-0501', 50: 'fe-a-0501', 51: 'fe-a-0501', 52: 'fe-a-0501',
+  53: 'fe-a-0502', 54: 'fe-a-0502', 55: 'fe-a-0502', 56: 'fe-a-0502', 57: 'fe-a-0502',
+  58: 'fe-a-2006', 59: 'fe-a-2006', 60: 'fe-a-2006', 61: 'fe-a-2006',
+  62: 'fe-a-0701', 63: 'fe-a-0701', 64: 'fe-a-0701', 65: 'fe-a-0701', 66: 'fe-a-0701', 67: 'fe-a-0701',
+  68: 'fe-a-2005', 69: 'fe-a-2005', 70: 'fe-a-2005', 71: 'fe-a-2005', 72: 'fe-a-2005', 73: 'fe-a-2005',
+  74: 'fe-a-0702', 75: 'fe-a-0702', 76: 'fe-a-0702', 77: 'fe-a-0702', 78: 'fe-a-0702',
+  79: 'fe-a-0902', 80: 'fe-a-0902',
+  81: 'fe-a-0901', 82: 'fe-a-0901',
+  83: 'fe-a-0903',
+  84: 'fe-a-1001', 85: 'fe-a-2011', 86: 'fe-a-1002',
+  87: 'fe-a-1201', 88: 'fe-a-1201',
+  89: 'fe-a-1301', 90: 'fe-a-1301',
+  91: 'fe-a-1102', 92: 'fe-a-2014',
+  93: 'fe-b-0101', 94: 'fe-b-0101', 95: 'fe-b-0101', 96: 'fe-b-0101',
+  97: 'fe-b-0104',
+  98: 'fe-b-0102', 99: 'fe-b-0102', 100: 'fe-b-0102', 101: 'fe-b-0102',
+  102: 'fe-b-0103', 103: 'fe-b-0103', 104: 'fe-b-0103',
+  105: 'fe-b-0104',
+  106: 'fe-b-0105', 107: 'fe-b-0105', 108: 'fe-b-0105',
+  109: 'fe-b-0201', 110: 'fe-b-0201',
+};
+
+/**
+ * Published visual/animation slugs by unitId for the Unit Detail "[図で見る]" button.
+ */
+export const UNIT_VISUAL_PATHS = {
+  'fe-a-0202': 'anim/bubble-sort.html',
+  'fe-b-0105': 'anim/bubble-sort.html',
+};
+
+function toBase64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  const b64 =
+    typeof globalThis.btoa === 'function'
+      ? globalThis.btoa(bin)
+      : Buffer.from(bytes).toString('base64');
+  return b64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(str) {
+  if (!/^[A-Za-z0-9_-]+$/.test(str)) {
+    throw new Error('コードの形式が正しくありません');
+  }
+  const padLen = (4 - (str.length % 4)) % 4;
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(padLen);
+  if (typeof globalThis.atob === 'function') {
+    const bin = globalThis.atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  return new Uint8Array(Buffer.from(b64, 'base64'));
+}
+
+export function getPackUnitIdSet(pack) {
+  const set = new Set();
+  for (const u of pack?.units || []) {
+    if (u && typeof u.id === 'string' && u.id.trim()) set.add(u.id.trim());
+  }
+  return set;
+}
+
+/**
+ * Strictly validate an untrusted quiz attempt record (id, q, u, ok, at).
+ * Rejects unknown unit IDs, invalid question IDs, or non-boolean ok.
+ * Strips any extra properties so question stems / chosen answers are never stored.
+ */
+export function validateQuizAttempt(raw, validUnitIds) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.id !== 'string') return null;
+  const id = raw.id.trim();
+  if (!id || id.length > 128) return null;
+
+  if (typeof raw.q !== 'string') return null;
+  const q = raw.q.trim();
+  if (!QUESTION_ID_RE.test(q)) return null;
+
+  if (typeof raw.u !== 'string') return null;
+  const u = raw.u.trim();
+  if (validUnitIds instanceof Set && validUnitIds.size > 0 && !validUnitIds.has(u)) {
+    return null;
+  }
+
+  if (typeof raw.ok !== 'boolean') return null;
+
+  let at = null;
+  if (raw.at != null) {
+    if (typeof raw.at !== 'string' || raw.at.length > 64) return null;
+    const ms = Date.parse(raw.at);
+    if (!Number.isFinite(ms)) return null;
+    at = raw.at;
+  }
+
+  const out = {
+    id,
+    q,
+    u,
+    ok: raw.ok,
+    at,
+  };
+  if (raw.legacy === true) out.legacy = true;
+  return out;
+}
+
+/**
+ * Encode quiz attempts into TQR1:<base64url> transfer code.
+ */
+export function encodeQuizTransferCode(attempts = []) {
+  const payload = {
+    v: 1,
+    schema: QUIZ_SCHEMA,
+    items: (attempts || []).slice(-MAX_QUIZ_ATTEMPTS).map((it) => ({
+      id: it.id,
+      q: it.q,
+      u: it.u,
+      ok: Boolean(it.ok),
+      at: it.at ?? null,
+    })),
+  };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  return `${QUIZ_CODE_PREFIX}${toBase64Url(bytes)}`;
+}
+
+/**
+ * Parse and validate a TQR1:<base64url> transfer code (untrusted input).
+ * Enforces 1MB byte limit, 5,000 item limit, schema check, and pack unit ID allowlist.
+ */
+export function parseQuizTransferCode(rawText, validUnitIds) {
+  if (typeof rawText !== 'string') {
+    throw new Error('取り込みコードを入力してください');
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith(QUIZ_CODE_PREFIX)) {
+    throw new Error('TQR1: で始まる取り込みコードではありません');
+  }
+  const byteLen = new TextEncoder().encode(trimmed).length;
+  if (byteLen > MAX_QUIZ_PAYLOAD_BYTES) {
+    throw new Error('コードのサイズ上限（1MB）を超えています');
+  }
+
+  const encoded = trimmed.slice(QUIZ_CODE_PREFIX.length);
+  if (!encoded) {
+    throw new Error('コードの中身が空です');
+  }
+
+  let parsed;
+  try {
+    const bytes = fromBase64Url(encoded);
+    const jsonText = new TextDecoder().decode(bytes);
+    parsed = JSON.parse(jsonText);
+  } catch {
+    throw new Error('コードの読み取りに失敗しました（途中で切れている可能性があります）');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('クイズ結果データの形式が正しくありません');
+  }
+  if (parsed.schema !== QUIZ_SCHEMA || parsed.v !== 1 || !Array.isArray(parsed.items)) {
+    throw new Error('対応していないクイズ結果の形式です');
+  }
+  if (parsed.items.length > MAX_QUIZ_ATTEMPTS) {
+    throw new Error(`件数上限（${MAX_QUIZ_ATTEMPTS}件）を超えています`);
+  }
+
+  const valid = [];
+  let rejected = 0;
+  for (const item of parsed.items) {
+    const clean = validateQuizAttempt(item, validUnitIds);
+    if (clean) valid.push(clean);
+    else rejected += 1;
+  }
+
+  return {
+    valid,
+    rejected,
+    total: parsed.items.length,
+  };
+}
+
+function attemptTimestampMs(rec) {
+  if (!rec || !rec.at) return -1;
+  const ms = Date.parse(rec.at);
+  return Number.isFinite(ms) ? ms : -1;
+}
+
+/**
+ * Merge incoming validated attempts into existing quizAttempts by id (deduplicating).
+ * Preserves deleted tombstones and caps active records at MAX_QUIZ_ATTEMPTS (5,000).
+ */
+export function mergeQuizAttempts(existing = [], incoming = [], validUnitIds = null) {
+  const byId = new Map();
+  for (const rec of existing || []) {
+    if (rec && typeof rec.id === 'string') {
+      byId.set(rec.id, rec);
+    }
+  }
+
+  let added = 0;
+  let skipped = 0;
+  let rejected = 0;
+  const nowIso = formatLocalISO(new Date());
+
+  for (const raw of incoming || []) {
+    const clean = validateQuizAttempt(raw, validUnitIds);
+    if (!clean) {
+      rejected += 1;
+      continue;
+    }
+    if (byId.has(clean.id)) {
+      skipped += 1;
+      continue;
+    }
+    byId.set(clean.id, {
+      ...clean,
+      createdAt: clean.at || nowIso,
+      updatedAt: clean.at || nowIso,
+      deletedAt: null,
+    });
+    added += 1;
+  }
+
+  let records = Array.from(byId.values());
+  if (records.length > MAX_QUIZ_ATTEMPTS) {
+    records.sort((a, b) => attemptTimestampMs(a) - attemptTimestampMs(b));
+    records = records.slice(records.length - MAX_QUIZ_ATTEMPTS);
+  }
+
+  return { records, added, skipped, rejected };
+}
+
+/**
+ * Read-only ingestion from same-origin localStorage keys (fequiz_log_v1 & one-time fequiz_wrong_v1).
+ * NEVER writes to quiz storage keys and NEVER mutates unitProgress.
+ */
+export async function syncQuizAttemptsFromSameOrigin(
+  store,
+  pack,
+  { storage = null, qUnitMap = FE_SITE_Q_UNIT_MAP } = {}
+) {
+  const backing = storage || globalThis.localStorage || null;
+  if (!backing || typeof backing.getItem !== 'function') {
+    return { added: 0, skipped: 0, rejected: 0, legacyImported: 0 };
+  }
+
+  const validUnitIds = getPackUnitIdSet(pack);
+  const incoming = [];
+
+  // 1. Read fequiz_log_v1 (read-only)
+  try {
+    const rawLog = backing.getItem(QUIZ_LOG_KEY);
+    if (rawLog && rawLog.length <= MAX_QUIZ_PAYLOAD_BYTES) {
+      const parsed = JSON.parse(rawLog);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed.slice(-MAX_QUIZ_ATTEMPTS)) {
+          incoming.push(item);
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed external log
+  }
+
+  // 2. One-time migration of legacy fequiz_wrong_v1 (unknown timestamp wrong answers)
+  const meta = await store.getMeta();
+  let legacyImported = 0;
+  let shouldMarkLegacyImported = false;
+
+  if (!meta?.legacyQuizWrongImported) {
+    try {
+      const rawWrong = backing.getItem(QUIZ_WRONG_KEY);
+      if (rawWrong) {
+        const parsedWrong = JSON.parse(rawWrong);
+        if (Array.isArray(parsedWrong)) {
+          for (const rawId of parsedWrong) {
+            const qNum = Number(rawId);
+            if (!Number.isInteger(qNum)) continue;
+            const unitId = qUnitMap?.[qNum];
+            if (!unitId) continue;
+            incoming.push({
+              id: `legacy-wrong:fe-site:${qNum}`,
+              q: `fe-site:${qNum}`,
+              u: unitId,
+              ok: false,
+              at: null,
+              legacy: true,
+            });
+            legacyImported += 1;
+          }
+          shouldMarkLegacyImported = true;
+        }
+      }
+    } catch {
+      // Ignore malformed legacy wrong list
+    }
+  }
+
+  if (incoming.length === 0) {
+    if (shouldMarkLegacyImported) {
+      await store.putMeta({ legacyQuizWrongImported: true });
+    }
+    return { added: 0, skipped: 0, rejected: 0, legacyImported: 0 };
+  }
+
+  const existing = await store.list('quizAttempts', { includeDeleted: true });
+  const merged = mergeQuizAttempts(existing, incoming, validUnitIds);
+
+  if (merged.added > 0) {
+    const existingIds = new Set(existing.map((r) => r.id));
+    for (const rec of merged.records) {
+      if (!existingIds.has(rec.id)) {
+        await store.put('quizAttempts', rec);
+      }
+    }
+  }
+
+  if (shouldMarkLegacyImported) {
+    await store.putMeta({ legacyQuizWrongImported: true });
+  }
+
+  return {
+    added: merged.added,
+    skipped: merged.skipped,
+    rejected: merged.rejected,
+    legacyImported,
+  };
+}
+
+/**
+ * Import quiz attempts from a TQR1: transfer code into store.quizAttempts.
+ * Never touches unitProgress.
+ */
+export async function importQuizTransferCode(store, pack, codeText) {
+  const validUnitIds = getPackUnitIdSet(pack);
+  const parsed = parseQuizTransferCode(codeText, validUnitIds);
+  const existing = await store.list('quizAttempts', { includeDeleted: true });
+  const merged = mergeQuizAttempts(existing, parsed.valid, validUnitIds);
+
+  if (merged.added > 0) {
+    const existingIds = new Set(existing.map((r) => r.id));
+    for (const rec of merged.records) {
+      if (!existingIds.has(rec.id)) {
+        await store.put('quizAttempts', rec);
+      }
+    }
+  }
+
+  return {
+    total: parsed.total,
+    added: merged.added,
+    skipped: merged.skipped,
+    rejected: parsed.rejected + merged.rejected,
+  };
+}
+
+/**
+ * Compute per-unit quiz statistics from quizAttempts (always derived fresh, never persisted).
+ *
+ * Status definitions (claude-anim2.out.md):
+ * - unanswered   : total === 0
+ * - needs_review : unresolved wrong answer exists OR accuracy < 60%
+ * - stable       : accuracy >= 80% AND total >= 5 AND latest 3 attempts are all correct AND no unresolved wrong
+ * - almost       : otherwise (e.g. 60-79%, or >=80% with <5 attempts / <3 consecutive recent ok)
+ */
+export function computeQuizStatsByUnit(quizAttempts = [], { dayStartHour = 4 } = {}) {
+  const active = (quizAttempts || []).filter((a) => a && !a.deletedAt && a.u && a.q);
+  const byUnit = new Map();
+
+  for (const att of active) {
+    if (!byUnit.has(att.u)) byUnit.set(att.u, []);
+    byUnit.get(att.u).push(att);
+  }
+
+  const statsMap = new Map();
+
+  for (const [unitId, list] of byUnit.entries()) {
+    // Sort chronologically (legacy null timestamps first)
+    const sorted = list.slice().sort((a, b) => {
+      const ta = attemptTimestampMs(a);
+      const tb = attemptTimestampMs(b);
+      if (ta !== tb) return ta - tb;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+
+    const total = sorted.length;
+    let correct = 0;
+    let lastAt = null;
+    const latestByQuestion = new Map();
+    // Track the first wrong attempt in the current unresolved wrong streak per question
+    const wrongStreakStartByQuestion = new Map();
+
+    for (const att of sorted) {
+      if (att.ok) {
+        correct += 1;
+        wrongStreakStartByQuestion.delete(att.q);
+      } else if (!wrongStreakStartByQuestion.has(att.q)) {
+        wrongStreakStartByQuestion.set(att.q, att);
+      }
+      if (att.at) lastAt = att.at;
+      latestByQuestion.set(att.q, att);
+    }
+
+    const wrong = total - correct;
+    const accuracy = total > 0 ? Math.round((correct / total) * 100) : 0;
+
+    const unresolvedWrongIds = [];
+    let unresolvedWrongEarliestDayKey = null;
+
+    for (const [qId, latest] of latestByQuestion.entries()) {
+      if (!latest.ok) {
+        unresolvedWrongIds.push(qId);
+        const streakStart = wrongStreakStartByQuestion.get(qId) || latest;
+        let dk = '0000-00-00'; // legacy unknown date -> immediately eligible for review
+        if (streakStart.at) {
+          const parsedDate = new Date(streakStart.at);
+          if (!Number.isNaN(parsedDate.getTime())) {
+            dk = getDayKey(parsedDate, dayStartHour);
+          }
+        }
+        if (!unresolvedWrongEarliestDayKey || dk < unresolvedWrongEarliestDayKey) {
+          unresolvedWrongEarliestDayKey = dk;
+        }
+      }
+    }
+
+    const last3 = sorted.slice(-3);
+    const last3AllOk = last3.length === 3 && last3.every((a) => a.ok === true);
+
+    let status = 'unanswered';
+    if (total > 0) {
+      if (unresolvedWrongIds.length > 0 || accuracy < 60) {
+        status = 'needs_review';
+      } else if (accuracy >= 80 && total >= 5 && last3AllOk) {
+        status = 'stable';
+      } else {
+        status = 'almost';
+      }
+    }
+
+    const suggestedRating =
+      status === 'needs_review' ? 1 : status === 'almost' ? 2 : status === 'stable' ? 3 : null;
+
+    let lastDayKey = null;
+    if (lastAt) {
+      const d = new Date(lastAt);
+      if (!Number.isNaN(d.getTime())) {
+        lastDayKey = getDayKey(d, dayStartHour);
+      }
+    }
+
+    // Next-day due date for unresolved wrong attempts (day after wrong dayKey)
+    const quizReviewDueOn =
+      unresolvedWrongEarliestDayKey && unresolvedWrongEarliestDayKey !== '0000-00-00'
+        ? addDays(unresolvedWrongEarliestDayKey, 1)
+        : unresolvedWrongEarliestDayKey;
+
+    statsMap.set(unitId, {
+      unitId,
+      total,
+      correct,
+      wrong,
+      accuracy,
+      lastAt,
+      lastDayKey,
+      unresolvedWrongIds,
+      unresolvedWrongEarliestDayKey,
+      quizReviewDueOn,
+      status,
+      suggestedRating,
+    });
+  }
+
+  return statsMap;
+}
+
+/**
+ * Count non-deleted quiz attempts answered on `todayKey` (respecting dayStartHour).
+ */
+export function countQuizAttemptsOnDay(quizAttempts = [], todayKey, dayStartHour = 4) {
+  let count = 0;
+  for (const att of quizAttempts || []) {
+    if (!att || att.deletedAt || !att.at) continue;
+    const d = new Date(att.at);
+    if (Number.isNaN(d.getTime())) continue;
+    if (getDayKey(d, dayStartHour) === todayKey) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Extract numeric question numbers from namespaced IDs like "fe-site:108" (never exposes stems).
+ */
+export function extractFeSiteQuestionNumbers(qIds = []) {
+  const nums = [];
+  for (const qId of qIds || []) {
+    const m = /^fe-site:(\d+)$/.exec(String(qId));
+    if (m) nums.push(Number(m[1]));
+  }
+  return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
+
+/**
+ * Build a safe quiz URL targeting only the unresolved wrong questions for a unit (`?unit=...&ids=...`).
+ */
+export function resolveWrongQuizHref(unitId, unresolvedWrongIds, settings = {}, pack = null) {
+  const nums = extractFeSiteQuestionNumbers(unresolvedWrongIds);
+  if (nums.length === 0) return null;
+  const effective = resolveEffectiveLinks(settings?.links, pack);
+  const base = sanitizeAllowedHref(effective.quizBase);
+  if (!base) return null;
+  const sep = base.includes('?') ? '&' : '?';
+  return sanitizeAllowedHref(
+    `${base}${sep}unit=${encodeURIComponent(unitId)}&ids=${encodeURIComponent(nums.join(','))}`
+  );
+}
+
+/**
+ * Resolve a safe "[図で見る]" visual/animation URL for a unit when a published visual exists.
+ * Derives sibling path from pack.defaultLinks.animBase or effective guideBase (https: only).
+ */
+export function resolveVisualHrefForUnit(unitId, settings = {}, pack = null) {
+  const relPath = UNIT_VISUAL_PATHS[unitId];
+  if (!relPath) return null;
+  const animBase = sanitizeHttpsHref(pack?.defaultLinks?.animBase);
+  if (animBase) {
+    const trimmed = animBase.replace(/\/+$/, '');
+    const file = relPath.replace(/^anim\//, '');
+    return sanitizeHttpsHref(`${trimmed}/${file}?from=note&unit=${encodeURIComponent(unitId)}`);
+  }
+  const effective = resolveEffectiveLinks(settings?.links, pack);
+  const guideBase = sanitizeHttpsHref(effective.guideBase);
+  if (!guideBase) return null;
+  try {
+    const url = new URL(relPath, guideBase);
+    url.searchParams.set('from', 'note');
+    url.searchParams.set('unit', unitId);
+    return sanitizeHttpsHref(url.href);
+  } catch {
+    return null;
+  }
+}

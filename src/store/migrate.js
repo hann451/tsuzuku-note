@@ -2,7 +2,7 @@ import { sanitizeAllowedHref, validatePack } from '../content/loader.js';
 
 export const CURRENT_SCHEMA_VERSION = 2;
 
-export const COLLECTIONS = ['tasks', 'sessions', 'unitProgress', 'dayLogs', 'todos'];
+export const COLLECTIONS = ['tasks', 'sessions', 'unitProgress', 'dayLogs', 'todos', 'quizAttempts'];
 
 function toTimestamp(iso) {
   if (!iso) return 0;
@@ -133,6 +133,7 @@ export function migrateData(payload) {
     unitProgress: stripActiveDemoRecords(payload?.unitProgress),
     dayLogs: stripActiveDemoRecords(payload?.dayLogs),
     todos: stripActiveDemoRecords(payload?.todos),
+    quizAttempts: stripActiveDemoRecords(payload?.quizAttempts),
     settings: sanitizeSettingsLinks(payload?.settings || null),
     customPack,
   };
