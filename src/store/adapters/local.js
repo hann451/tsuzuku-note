@@ -66,8 +66,33 @@ export function createLocalAdapter({ storage = null, navigatorObj = null } = {})
     }
   }
 
+  function isQuotaExceededError(err) {
+    if (!err) return false;
+    return (
+      err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err.code === 22 ||
+      err.code === 1014
+    );
+  }
+
   function writeJSON(name, value) {
-    backing.setItem(keyFor(name), JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    try {
+      backing.setItem(keyFor(name), serialized);
+    } catch (err) {
+      // P2-7: When storage is full, drop disposable preImportBackup and retry once
+      if (
+        name !== 'preImportBackup' &&
+        isQuotaExceededError(err) &&
+        backing.getItem(keyFor('preImportBackup')) != null
+      ) {
+        removeKey('preImportBackup');
+        backing.setItem(keyFor(name), serialized);
+        return;
+      }
+      throw err;
+    }
   }
 
   function removeKey(name) {
@@ -194,6 +219,7 @@ export function createLocalAdapter({ storage = null, navigatorObj = null } = {})
         writeJSON(col, []);
       }
       removeKey('activeSession');
+      removeKey('preImportBackup');
     },
   };
 }

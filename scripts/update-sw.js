@@ -79,24 +79,42 @@ export function computeShellHash(
 }
 
 /**
- * Compute expected { cacheName, assets, contentAssets } for sw.js.
+ * Compute a deterministic content hash (10 hex chars of SHA-256) from content pack files (P2-4).
+ */
+export function computeContentHash(rootDir, contentAssets = collectContentAssets(rootDir)) {
+  const hash = crypto.createHash('sha256');
+  for (const asset of contentAssets) {
+    const abs = path.join(rootDir, asset.slice(2));
+    hash.update(asset);
+    hash.update('\0');
+    hash.update(fs.readFileSync(abs));
+    hash.update('\0');
+  }
+  return hash.digest('hex').slice(0, 10);
+}
+
+/**
+ * Compute expected { cacheName, contentCacheName, assets, contentAssets } for sw.js.
  */
 export function computeExpectedSwManifest(rootDir) {
   const assets = collectShellAssets(rootDir);
   const contentAssets = collectContentAssets(rootDir);
   const shortHash = computeShellHash(rootDir, assets, contentAssets);
+  const contentHash = computeContentHash(rootDir, contentAssets);
   return {
     cacheName: `shell-${shortHash}`,
+    contentCacheName: `content-${contentHash}`,
     assets,
     contentAssets,
   };
 }
 
 /**
- * Parse SHELL_CACHE, SHELL_ASSETS, and CONTENT_ASSETS from sw.js source text.
+ * Parse SHELL_CACHE, CONTENT_CACHE, SHELL_ASSETS, and CONTENT_ASSETS from sw.js source text.
  */
 export function parseSwManifest(swSource) {
   const cacheMatch = swSource.match(/const\s+SHELL_CACHE\s*=\s*['"]([^'"]+)['"]\s*;/);
+  const contentCacheMatch = swSource.match(/const\s+CONTENT_CACHE\s*=\s*['"]([^'"]+)['"]\s*;/);
   const assetsMatch = swSource.match(/const\s+SHELL_ASSETS\s*=\s*\[([\s\S]*?)\]\s*;/);
   const contentMatch = swSource.match(/const\s+CONTENT_ASSETS\s*=\s*\[([\s\S]*?)\]\s*;/);
   const parseList = (block) => {
@@ -111,18 +129,19 @@ export function parseSwManifest(swSource) {
   };
   return {
     cacheName: cacheMatch ? cacheMatch[1] : null,
+    contentCacheName: contentCacheMatch ? contentCacheMatch[1] : null,
     assets: parseList(assetsMatch ? assetsMatch[1] : null),
     contentAssets: parseList(contentMatch ? contentMatch[1] : null),
   };
 }
 
 /**
- * Update sw.js precache block with freshly computed content hash and asset list.
+ * Update sw.js precache block with freshly computed content hashes and asset lists.
  */
 export function updateSwFile(rootDir, { checkOnly = false } = {}) {
   const swPath = path.join(rootDir, 'sw.js');
   const current = fs.readFileSync(swPath, 'utf8');
-  const { cacheName, assets, contentAssets } = computeExpectedSwManifest(rootDir);
+  const { cacheName, contentCacheName, assets, contentAssets } = computeExpectedSwManifest(rootDir);
 
   const startIdx = current.indexOf(START_MARKER);
   const endIdx = current.indexOf(END_MARKER);
@@ -132,7 +151,7 @@ export function updateSwFile(rootDir, { checkOnly = false } = {}) {
 
   const assetLines = assets.map((a) => `  '${a}',`).join('\n');
   const contentLines = contentAssets.map((a) => `  '${a}',`).join('\n');
-  const generatedBlock = `${START_MARKER}\nconst SHELL_CACHE = '${cacheName}';\nconst CONTENT_CACHE = 'content-v1';\n\nconst SHELL_ASSETS = [\n${assetLines}\n];\n\nconst CONTENT_ASSETS = [\n${contentLines}\n];\n${END_MARKER}`;
+  const generatedBlock = `${START_MARKER}\nconst SHELL_CACHE = '${cacheName}';\nconst CONTENT_CACHE = '${contentCacheName}';\n\nconst SHELL_ASSETS = [\n${assetLines}\n];\n\nconst CONTENT_ASSETS = [\n${contentLines}\n];\n${END_MARKER}`;
 
   const next =
     current.slice(0, startIdx) +
@@ -143,7 +162,7 @@ export function updateSwFile(rootDir, { checkOnly = false } = {}) {
   if (!checkOnly && changed) {
     fs.writeFileSync(swPath, next, 'utf8');
   }
-  return { cacheName, assets, contentAssets, changed };
+  return { cacheName, contentCacheName, assets, contentAssets, changed };
 }
 
 const isCli =

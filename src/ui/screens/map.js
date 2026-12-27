@@ -183,6 +183,7 @@ function createUnitDetailContent({
         id: progressId,
         packId: pack.packId,
         unitId: unit.id,
+        ...(progress?.demo === true ? { demo: true } : {}),
         status: nextStatus,
         review: nextReview,
         lastStudiedAt: progress?.lastStudiedAt || null,

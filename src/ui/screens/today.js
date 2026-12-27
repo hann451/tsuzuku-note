@@ -388,7 +388,6 @@ export function openTodoEditSheet({ todo, store, onRefresh }) {
           const nextDone = !todo.done;
           await store.put('todos', {
             ...todo,
-            demo: false,
             done: nextDone,
             doneAt: nextDone ? nowIso : null,
             updatedAt: nowIso,
@@ -887,7 +886,7 @@ export function renderTodayScreen(
     }
   }
 
-  // Helper: Toggle Todo done/undone with Undo toast
+  // Helper: Toggle Todo done/undone with Undo toast (P1-A: preserve demo flag on toggle)
   async function handleToggleTodo(todo) {
     const prev = { ...todo };
     const nowIso = formatLocalISO(new Date());
@@ -895,7 +894,6 @@ export function renderTodayScreen(
     try {
       await store.put('todos', {
         ...prev,
-        demo: false,
         done: nextDone,
         doneAt: nextDone ? nowIso : null,
         updatedAt: nowIso,
@@ -935,7 +933,6 @@ export function renderTodayScreen(
         const prevTask = { ...item.task };
         await store.put('tasks', {
           ...prevTask,
-          demo: false,
           status: 'done',
           doneAt: nowIso,
           updatedAt: nowIso,
@@ -962,6 +959,7 @@ export function renderTodayScreen(
           id: progressId,
           packId: item.ref.packId,
           unitId: item.ref.id,
+          ...(prevProgress?.demo === true ? { demo: true } : {}),
           status: nextReview.status,
           review: nextReview.review,
           lastStudiedAt: nowIso,
@@ -1030,7 +1028,6 @@ export function renderTodayScreen(
       if (item.ref.type === 'task' && item.task) {
         await store.put('tasks', {
           ...item.task,
-          demo: false,
           status: 'open',
           doneAt: null,
           updatedAt: nowIso,

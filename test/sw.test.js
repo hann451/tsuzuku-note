@@ -27,6 +27,13 @@ test('P1-7: sw.js SHELL_ASSETS matches all real files under src/ and SHELL_CACHE
     expected.cacheName,
     'SHELL_CACHE hash in sw.js is stale; run `npm run sw:update`'
   );
+  assert.match(parsed.contentCacheName || '', /^content-[0-9a-f]{10}$/);
+  assert.notEqual(parsed.contentCacheName, 'content-v1');
+  assert.equal(
+    parsed.contentCacheName,
+    expected.contentCacheName,
+    'CONTENT_CACHE hash in sw.js is stale; run `npm run sw:update`'
+  );
 
   // Every listed asset must exist on disk
   for (const asset of parsed.assets) {
@@ -171,7 +178,10 @@ test('Brief 10 (B-1): sw.js install precaches with cache:reload and message hand
     },
     caches: {
       async open(name) {
-        assert.ok(name === parsed.cacheName || name === 'content-v1', `Unexpected cache: ${name}`);
+        assert.ok(
+          name === parsed.cacheName || name === parsed.contentCacheName,
+          `Unexpected cache: ${name}`
+        );
         return {
           async addAll(reqs) {
             addedByCache.set(name, reqs);
@@ -201,7 +211,7 @@ test('Brief 10 (B-1): sw.js install precaches with cache:reload and message hand
     assert.equal(addedRequests[i].url, parsed.assets[i]);
     assert.equal(addedRequests[i].cache, 'reload');
   }
-  const addedContent = addedByCache.get('content-v1');
+  const addedContent = addedByCache.get(parsed.contentCacheName);
   assert.ok(addedContent && typeof addedContent.length === 'number');
   assert.deepEqual(
     Array.from(addedContent, (r) => [r.url, r.cache]),
@@ -277,6 +287,7 @@ test('Brief 10 (B-2/B-4): isSafeToReload returns true only when not in /session,
 
 test('P1-10 (Audit): sw.js serves precached fe-sample.json when offline immediately after install', async () => {
   const swSource = fs.readFileSync(path.join(rootDir, 'sw.js'), 'utf8');
+  const parsed = parseSwManifest(swSource);
   const listeners = new Map();
   const contentCache = new Map();
 
@@ -300,7 +311,7 @@ test('P1-10 (Audit): sw.js serves precached fe-sample.json when offline immediat
       async open(name) {
         return {
           async addAll(reqs) {
-            if (name === 'content-v1') {
+            if (name === parsed.contentCacheName) {
               for (const r of reqs) {
                 const fullUrl = new URL(r.url, 'https://example.test/').href;
                 contentCache.set(fullUrl, { body: 'precached-pack', ok: true });

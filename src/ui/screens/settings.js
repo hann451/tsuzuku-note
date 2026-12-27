@@ -10,6 +10,7 @@ import {
   prepareExportPackage,
   runPreparedExport,
   summarizePayloadCounts,
+  summarizePostImportChanges,
   validateExportPayload,
 } from '../../domain/export.js';
 import {
@@ -829,23 +830,57 @@ export function renderSettingsScreen(
 
     const preImportBackup = store.getPreImportBackup ? store.getPreImportBackup() : null;
     if (preImportBackup) {
+      const savedDateLabel = formatExportTimestamp(
+        preImportBackup.savedAt,
+        settings.dayStartHour ?? 4
+      );
       const undoWrap = document.createElement('div');
       undoWrap.className = 'settings-field-row';
+
+      const undoBtnRow = document.createElement('div');
+      undoBtnRow.className = 'settings-data-actions';
+
       const undoImportBtn = document.createElement('button');
       undoImportBtn.type = 'button';
       undoImportBtn.className = 'btn btn-secondary pressable';
       undoImportBtn.textContent = t('settings.importUndoBtn');
       undoImportBtn.addEventListener('click', () => {
+        const postChanges = summarizePostImportChanges(store.snapshot(), preImportBackup.savedAt);
+        const bodyText =
+          postChanges.total > 0
+            ? t('settings.importUndoBody', {
+                date: savedDateLabel,
+                ...postChanges,
+              })
+            : t('settings.importUndoBodyNoChanges', {
+                date: savedDateLabel,
+              });
         openAlertDialog({
           title: t('settings.importUndoTitle'),
-          body: t('settings.importUndoBody', {
-            date: formatExportTimestamp(preImportBackup.savedAt, settings.dayStartHour ?? 4),
-          }),
+          body: bodyText,
           confirmLabel: t('settings.importUndoConfirm'),
           onConfirm: runUndoPreImportBackup,
         });
       });
-      undoWrap.appendChild(undoImportBtn);
+
+      const discardBackupBtn = document.createElement('button');
+      discardBackupBtn.type = 'button';
+      discardBackupBtn.className = 'btn btn-ghost pressable';
+      discardBackupBtn.textContent = t('settings.importUndoDiscardBtn');
+      discardBackupBtn.addEventListener('click', async () => {
+        if (store.clearPreImportBackup) {
+          await store.clearPreImportBackup();
+          showToast(t('settings.toastPreImportCleared'));
+          onRefresh();
+        }
+      });
+
+      const undoHint = document.createElement('p');
+      undoHint.className = 't-footnote';
+      undoHint.textContent = t('settings.importUndoHint', { date: savedDateLabel });
+
+      undoBtnRow.append(undoImportBtn, discardBackupBtn);
+      undoWrap.append(undoBtnRow, undoHint);
       card.appendChild(undoWrap);
     }
 

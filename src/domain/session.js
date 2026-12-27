@@ -1,3 +1,11 @@
+import { formatLocalISO, getDayKey, getDurationMinutesFloor } from './daykey.js';
+import { applyReviewRating } from './review.js';
+import {
+  addCompletedTodayEntry,
+  removeCompletedTodayEntry,
+  setDayLogMinLineDone,
+} from './today.js';
+
 /**
  * Pure session timing, stale detection, and compact-landscape helpers.
  * Kept DOM-free so they can be shared across routes and unit-tested directly in Node.
@@ -188,4 +196,244 @@ export async function discardActiveSession(store) {
   }
   await store.clearActiveSession();
   return { discarded: true, sessionId: active.id || null };
+}
+
+/**
+ * Determine whether a recorded session should carry `demoTrial: true` (P1-B):
+ * ONLY when the studied target itself is a demo-seeded entity (`demo: true`).
+ * User-created or user-edited tasks/units recorded while demoMode is active
+ * must NEVER be tagged as demoTrial so they survive clearDemoData().
+ */
+export function isDemoSessionTarget({ activeSession = null, prevTask = null, prevUnitProgress = null } = {}) {
+  const refType = activeSession?.ref?.type || null;
+  if (refType === 'task') {
+    return prevTask?.demo === true;
+  }
+  if (refType === 'unit') {
+    return prevUnitProgress?.demo === true;
+  }
+  return false;
+}
+
+/**
+ * Persist a completed session and its related entity updates atomically/idempotently:
+ * - P1-A: Preserves existing `demo: true` flag on tasks and unitProgress (never strips demo on measure/complete).
+ * - P1-B: Tags `demoTrial: true` ONLY when the studied target has `demo: true`.
+ * - P1-C: Captures pre-write baseline once in `baseline` and rolls back partial writes on error
+ *         so retries after QuotaExceededError never double-count unitProgress totalMin or review stage.
+ */
+export async function saveSessionReflection({
+  store,
+  activeSession,
+  endedAtMs,
+  dayStartHour = 4,
+  rating = null,
+  nextStep = null,
+  position = null,
+  markDone = false,
+  title = '',
+  baseline = null,
+}) {
+  const effectiveMs = computeActiveElapsedMs(activeSession, endedAtMs);
+  const durationMin = getDurationMinutesFloor(effectiveMs);
+  const endDate = new Date(endedAtMs);
+  const endIso = formatLocalISO(endDate);
+  const startDate = new Date(activeSession.startedAtMs);
+  const startIso = activeSession.startedAt || formatLocalISO(startDate);
+  const dayKey = getDayKey(endDate, dayStartHour);
+
+  const isExam = activeSession.trackId === 'exam' && activeSession.ref?.type === 'unit';
+  const isTask = activeSession.ref?.type === 'task';
+  const isMinLine = activeSession.ref?.type === 'minline';
+
+  // Finalize pauses array if ended while paused
+  let totalPausedMs = Number(activeSession.pausedMs) || 0;
+  const pauses = Array.isArray(activeSession.pauses) ? activeSession.pauses.slice() : [];
+  if (activeSession.pausedAtMs != null) {
+    const extraPause = Math.max(0, endedAtMs - Number(activeSession.pausedAtMs));
+    totalPausedMs += extraPause;
+    pauses.push({
+      at: formatLocalISO(new Date(activeSession.pausedAtMs)),
+      resumedAt: endIso,
+    });
+  }
+
+  const refClean = activeSession.ref
+    ? {
+        type: activeSession.ref.type,
+        id: activeSession.ref.id || null,
+        packId: activeSession.ref.packId || null,
+      }
+    : null;
+
+  const progressId =
+    isExam && activeSession.ref?.id && activeSession.ref?.packId
+      ? `${activeSession.ref.packId}:${activeSession.ref.id}`
+      : null;
+
+  // Capture pre-write baseline ONLY ONCE across retries (P1-C)
+  let prevUnitProgress;
+  let prevTask;
+  let prevMinLineDone;
+  if (baseline && baseline.captured) {
+    prevUnitProgress = baseline.prevUnitProgress;
+    prevTask = baseline.prevTask;
+    prevMinLineDone = baseline.prevMinLineDone;
+  } else {
+    const rawUnit = progressId ? await store.get('unitProgress', progressId) : null;
+    const rawTask =
+      isTask && activeSession.ref?.id ? await store.get('tasks', activeSession.ref.id) : null;
+    const existingDayLog = await store.get('dayLogs', dayKey);
+    prevUnitProgress = rawUnit ? structuredClone(rawUnit) : null;
+    prevTask = rawTask ? structuredClone(rawTask) : null;
+    prevMinLineDone = Boolean(existingDayLog?.minLineDone);
+    if (baseline) {
+      baseline.captured = true;
+      baseline.prevUnitProgress = prevUnitProgress;
+      baseline.prevTask = prevTask;
+      baseline.prevMinLineDone = prevMinLineDone;
+    }
+  }
+
+  const shouldTagDemoTrial = isDemoSessionTarget({
+    activeSession,
+    prevTask,
+    prevUnitProgress,
+  });
+
+  let wroteUnitProgress = false;
+  let wroteTask = false;
+  let addedCompletedItemId = null;
+  let wroteMinLineDone = false;
+
+  try {
+    // P1-1: Write related entities FIRST, then write session body LAST
+    if (isExam && progressId) {
+      const reviewed = applyReviewRating(prevUnitProgress, rating, dayKey, {
+        markCompleted: markDone,
+      });
+      await store.put('unitProgress', {
+        id: progressId,
+        packId: activeSession.ref.packId,
+        unitId: activeSession.ref.id,
+        ...(prevUnitProgress?.demo === true ? { demo: true } : {}),
+        status: reviewed.status,
+        review: reviewed.review,
+        lastStudiedAt: endIso,
+        totalMin: (prevUnitProgress?.totalMin || 0) + durationMin,
+        updatedAt: endIso,
+      });
+      wroteUnitProgress = true;
+      if (markDone) {
+        const itemId = `unit:${activeSession.ref.packId}:${activeSession.ref.id}`;
+        await addCompletedTodayEntry(store, dayKey, {
+          itemId,
+          excludeId: progressId,
+          slot: 'exam',
+          trackId: 'exam',
+          ref: { type: 'unit', id: activeSession.ref.id, packId: activeSession.ref.packId },
+          title,
+          isReview: false,
+          prevProgress: prevUnitProgress ? { ...prevUnitProgress } : null,
+        });
+        addedCompletedItemId = itemId;
+      }
+    } else if (isTask && prevTask) {
+      await store.put('tasks', {
+        ...prevTask,
+        nextStep: nextStep ?? prevTask.nextStep,
+        position: position ?? prevTask.position,
+        status: markDone ? 'done' : prevTask.status,
+        doneAt: markDone ? endIso : prevTask.doneAt,
+        updatedAt: endIso,
+      });
+      wroteTask = true;
+      if (markDone) {
+        const itemId = `task:${prevTask.id}`;
+        const slot = prevTask.trackId === 'research' ? 'research' : 'assignment';
+        await addCompletedTodayEntry(store, dayKey, {
+          itemId,
+          excludeId: prevTask.id,
+          slot,
+          trackId: prevTask.trackId,
+          ref: { type: 'task', id: prevTask.id },
+          title:
+            prevTask.trackId === 'research' && (nextStep || prevTask.nextStep)
+              ? nextStep || prevTask.nextStep
+              : prevTask.title,
+          subtitle:
+            prevTask.trackId === 'research' && (nextStep || prevTask.nextStep)
+              ? prevTask.title
+              : null,
+        });
+        addedCompletedItemId = itemId;
+      }
+    } else if (isMinLine) {
+      await setDayLogMinLineDone(store, dayKey, true);
+      wroteMinLineDone = true;
+    }
+
+    // Write session record LAST (idempotent via pre-generated session ID; P1-B demoTrial only on demo target)
+    await store.put('sessions', {
+      id: activeSession.id,
+      trackId: activeSession.trackId,
+      ref: refClean,
+      startedAt: startIso,
+      endedAt: endIso,
+      pausedMs: totalPausedMs,
+      pauses,
+      rating,
+      nextStep,
+      position,
+      source: 'timer',
+      dayKey,
+      ...(shouldTagDemoTrial ? { demoTrial: true } : {}),
+      createdAt: endIso,
+      updatedAt: endIso,
+      deletedAt: null,
+    });
+
+    await store.clearActiveSession();
+
+    return {
+      dayKey,
+      progressId,
+      isExam,
+      isTask,
+      isMinLine,
+      prevUnitProgress,
+      prevTask,
+      addedCompletedItemId,
+      prevMinLineDone,
+    };
+  } catch (err) {
+    // Best-effort rollback of partial writes before rethrowing (P1-C)
+    try {
+      if (addedCompletedItemId) {
+        await removeCompletedTodayEntry(store, dayKey, addedCompletedItemId);
+      }
+      if (wroteUnitProgress && progressId) {
+        if (prevUnitProgress) {
+          await store.put('unitProgress', {
+            ...prevUnitProgress,
+            updatedAt: formatLocalISO(new Date()),
+          });
+        } else {
+          await store.remove('unitProgress', progressId);
+        }
+      }
+      if (wroteTask && prevTask) {
+        await store.put('tasks', {
+          ...prevTask,
+          updatedAt: formatLocalISO(new Date()),
+        });
+      }
+      if (wroteMinLineDone) {
+        await setDayLogMinLineDone(store, dayKey, prevMinLineDone);
+      }
+    } catch {
+      // Even if rollback fails under quota pressure, baseline snapshot prevents double-counting on retry
+    }
+    throw err;
+  }
 }

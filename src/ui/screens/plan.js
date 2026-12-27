@@ -231,7 +231,6 @@ function createTaskDetailContent({
       const nextDone = task.status !== 'done';
       await store.put('tasks', {
         ...task,
-        demo: false,
         status: nextDone ? 'done' : 'open',
         doneAt: nextDone ? nowIso : null,
         updatedAt: nowIso,
@@ -465,7 +464,6 @@ export function renderPlanScreen(
         try {
           await store.put('tasks', {
             ...prev,
-            demo: false,
             status: nextDone ? 'done' : 'open',
             doneAt: nextDone ? nowIso : null,
             updatedAt: nowIso,
@@ -604,7 +602,6 @@ export function renderPlanScreen(
               try {
                 await store.put('todos', {
                   ...prev,
-                  demo: false,
                   done: nextDone,
                   doneAt: nextDone ? nowIso : null,
                   updatedAt: nowIso,

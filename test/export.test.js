@@ -5,10 +5,11 @@ import {
   importBackupText,
   prepareExportPackage,
   runPreparedExport,
+  summarizePostImportChanges,
   validateExportPayload,
 } from '../src/domain/export.js';
 import { createLocalAdapter, keyFor } from '../src/store/adapters/local.js';
-import { createStore } from '../src/store/index.js';
+import { createStore, PRE_IMPORT_BACKUP_TTL_MS } from '../src/store/index.js';
 import { CURRENT_SCHEMA_VERSION } from '../src/store/migrate.js';
 
 function createMemoryStore() {
@@ -238,4 +239,114 @@ test('P1-3 (Audit): clipboard-only export fallback does NOT mark lastExportAt', 
       );
     }
   );
+});
+
+test('P1-D, P1-E, P2-7 (Reaudit): post-import change counts, preImportBackup TTL/export/wipe pruning, and quota fallback', async () => {
+  const map = new Map();
+  let simulateQuotaOnce = false;
+  const storage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => {
+      if (simulateQuotaOnce && k === keyFor('tasks')) {
+        simulateQuotaOnce = false;
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      map.set(k, String(v));
+    },
+    removeItem: (k) => map.delete(k),
+  };
+  const store = createStore(createLocalAdapter({ storage }));
+  await store.init();
+
+  await store.put('tasks', {
+    id: 't_old',
+    trackId: 'assignment',
+    title: '古い課題',
+    status: 'open',
+    updatedAt: '2026-12-20T10:00:00+09:00',
+  });
+
+  const payload = {
+    meta: {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      app: { name: 'つづくノート', version: '0.1.0' },
+      exportedAt: '2026-12-27T09:00:00+09:00',
+    },
+    tasks: [
+      {
+        id: 't_imp',
+        trackId: 'assignment',
+        title: '読み込んだ課題',
+        status: 'open',
+        updatedAt: '2026-12-27T08:00:00+09:00',
+      },
+    ],
+    sessions: [],
+    unitProgress: [],
+    dayLogs: [],
+    todos: [],
+  };
+
+  await store.importAll(payload, 'replace');
+  const backup = store.getPreImportBackup();
+  assert.ok(backup);
+
+  // P1-D: summarizePostImportChanges counts records added/modified strictly after preImportBackup.savedAt
+  const afterSavedIso = new Date(Date.parse(backup.savedAt) + 60_000).toISOString();
+  await store.put('sessions', {
+    id: 's_after_import',
+    trackId: 'assignment',
+    ref: { type: 'task', id: 't_imp' },
+    startedAt: afterSavedIso,
+    endedAt: afterSavedIso,
+    pausedMs: 0,
+    dayKey: '2026-12-27',
+    createdAt: afterSavedIso,
+    updatedAt: afterSavedIso,
+  });
+  await store.put('todos', {
+    id: 'td_after_import',
+    title: '読み込み後のTodo',
+    done: false,
+    createdAt: afterSavedIso,
+    updatedAt: afterSavedIso,
+  });
+  const changes = summarizePostImportChanges(store.snapshot(), backup.savedAt);
+  assert.equal(changes.sessions, 1);
+  assert.equal(changes.todos, 1);
+  assert.equal(changes.total, 2);
+
+  // P1-D: preImportBackup expires automatically after PRE_IMPORT_BACKUP_TTL_MS (7 days)
+  const expiredMs = Date.parse(backup.savedAt) + PRE_IMPORT_BACKUP_TTL_MS + 1000;
+  assert.equal(store.getPreImportBackup(expiredMs), null);
+  assert.equal(map.has(keyFor('preImportBackup')), false);
+
+  // Re-import to recreate preImportBackup, then verify markExported() drops it (P1-D, P2-7)
+  await store.importAll(payload, 'replace');
+  assert.ok(store.getPreImportBackup());
+  await store.markExported('2026-12-27T12:00:00+09:00');
+  assert.equal(store.getPreImportBackup(), null);
+  assert.equal(map.has(keyFor('preImportBackup')), false);
+
+  // P1-E: clearAllData() MUST also wipe preImportBackup from storage
+  await store.importAll(payload, 'replace');
+  assert.ok(map.has(keyFor('preImportBackup')));
+  await store.clearAllData({ keepSettings: false, keepCustomPack: false });
+  assert.equal(store.getPreImportBackup(), null);
+  assert.equal(map.has(keyFor('preImportBackup')), false);
+
+  // P2-7: QuotaExceededError on normal write drops disposable preImportBackup and retries once
+  await store.importAll(payload, 'replace');
+  assert.ok(map.has(keyFor('preImportBackup')));
+  simulateQuotaOnce = true;
+  await store.put('tasks', {
+    id: 't_quota_rescue',
+    trackId: 'assignment',
+    title: '容量不足を自動解放で救済',
+    status: 'open',
+  });
+  assert.ok(await store.get('tasks', 't_quota_rescue'));
+  assert.equal(map.has(keyFor('preImportBackup')), false);
 });

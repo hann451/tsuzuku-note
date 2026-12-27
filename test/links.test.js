@@ -368,6 +368,15 @@ test('Brief 8: fe-sample.json defaultLinks resolve unit guide/quiz and minimal l
   assert.equal(minLinks[0].type, 'minline');
   assert.equal(minLinks[0].label, '科目A 5問を開く');
   assert.equal(minLinks[0].href, 'https://hann451.github.io/fe-exam-site/quiz.html');
+
+  // P2-2: none-coverage guide links use action-oriented label instead of contradictory "解説なし（...）"
+  const noneGuideUnit = sampleJson.units.find((u) => u.id === 'fe-a-0104');
+  assert.equal(noneGuideUnit.links[0].label, '第1章 基礎理論を開く（この単元の解説はなし）');
+  assert.ok(
+    sampleJson.units.every(
+      (u) => !u.links.some((l) => l.type === 'guide' && l.label.startsWith('解説なし'))
+    )
+  );
 });
 
 test('Brief 8: link resolution prioritizes settings.links over pack.defaultLinks (full and partial overrides)', () => {

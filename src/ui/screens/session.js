@@ -11,18 +11,16 @@ import {
   formatSessionDurationJa,
   formatTimeHHMM,
   formatTimeJa,
-  getDayKey,
   getDurationMinutesFloor,
 } from '../../domain/daykey.js';
-import { applyReviewRating } from '../../domain/review.js';
 import {
   computeActiveElapsedMs,
   discardActiveSession,
   isCompactLandscape,
   resolveSessionContext,
+  saveSessionReflection,
 } from '../../domain/session.js';
 import {
-  addCompletedTodayEntry,
   removeCompletedTodayEntry,
   setDayLogMinLineDone,
 } from '../../domain/today.js';
@@ -174,148 +172,37 @@ export function openReflectionSheet({
   let doneCheckbox = null;
   const saveButtons = [];
   let saving = false;
+  // Captured once before the first save attempt so retries after storage error never double-count (P1-C)
+  const saveBaseline = {
+    captured: false,
+    prevUnitProgress: null,
+    prevTask: null,
+    prevMinLineDone: false,
+  };
 
   async function saveWithRating(rating, close) {
     if (saving) return;
     saving = true;
     for (const b of saveButtons) b.disabled = true;
 
-    const endDate = new Date(endedAtMs);
-    const endIso = formatLocalISO(endDate);
-    const startDate = new Date(activeSession.startedAtMs);
-    const startIso = activeSession.startedAt || formatLocalISO(startDate);
-    const dayKey = getDayKey(endDate, dayStartHour);
-
     const nextStepVal = nextInput?.value.trim() || null;
     const posVal = posInput?.value.trim() || null;
     const markDone = Boolean(doneCheckbox?.checked);
 
-    // Finalize pauses array if ended while paused
-    let totalPausedMs = Number(activeSession.pausedMs) || 0;
-    const pauses = Array.isArray(activeSession.pauses) ? activeSession.pauses.slice() : [];
-    if (activeSession.pausedAtMs != null) {
-      const extraPause = Math.max(0, endedAtMs - Number(activeSession.pausedAtMs));
-      totalPausedMs += extraPause;
-      pauses.push({
-        at: formatLocalISO(new Date(activeSession.pausedAtMs)),
-        resumedAt: endIso,
-      });
-    }
-
-    const refClean = activeSession.ref
-      ? {
-          type: activeSession.ref.type,
-          id: activeSession.ref.id || null,
-          packId: activeSession.ref.packId || null,
-        }
-      : null;
-
-    const progressId =
-      isExam && activeSession.ref?.id && activeSession.ref?.packId
-        ? `${activeSession.ref.packId}:${activeSession.ref.id}`
-        : null;
-    const isDemoMode = Boolean(store.snapshot().meta?.demoMode);
-
-    let prevUnitProgress = null;
-    let prevTask = null;
-    let addedCompletedItemId = null;
-    let prevMinLineDone = null;
-
+    let savedResult;
     try {
-      prevUnitProgress = progressId
-        ? await store.get('unitProgress', progressId)
-        : null;
-      prevTask =
-        isTask && activeSession.ref?.id
-          ? await store.get('tasks', activeSession.ref.id)
-          : null;
-      const existingDayLog = await store.get('dayLogs', dayKey);
-      prevMinLineDone = Boolean(existingDayLog?.minLineDone);
-
-      // P1-1: Write related entities FIRST, then write session body LAST
-      if (isExam && progressId) {
-        const reviewed = applyReviewRating(prevUnitProgress, rating, dayKey, {
-          markCompleted: markDone,
-        });
-        await store.put('unitProgress', {
-          id: progressId,
-          packId: activeSession.ref.packId,
-          unitId: activeSession.ref.id,
-          status: reviewed.status,
-          review: reviewed.review,
-          lastStudiedAt: endIso,
-          totalMin: (prevUnitProgress?.totalMin || 0) + durationMin,
-          updatedAt: endIso,
-        });
-        if (markDone) {
-          const itemId = `unit:${activeSession.ref.packId}:${activeSession.ref.id}`;
-          await addCompletedTodayEntry(store, dayKey, {
-            itemId,
-            excludeId: progressId,
-            slot: 'exam',
-            trackId: 'exam',
-            ref: { type: 'unit', id: activeSession.ref.id, packId: activeSession.ref.packId },
-            title,
-            isReview: false,
-            prevProgress: prevUnitProgress ? { ...prevUnitProgress } : null,
-          });
-          addedCompletedItemId = itemId;
-        }
-      } else if (isTask && prevTask) {
-        await store.put('tasks', {
-          ...prevTask,
-          demo: false,
-          nextStep: nextStepVal ?? prevTask.nextStep,
-          position: posVal ?? prevTask.position,
-          status: markDone ? 'done' : prevTask.status,
-          doneAt: markDone ? endIso : prevTask.doneAt,
-          updatedAt: endIso,
-        });
-        if (markDone) {
-          const itemId = `task:${prevTask.id}`;
-          const slot = prevTask.trackId === 'research' ? 'research' : 'assignment';
-          await addCompletedTodayEntry(store, dayKey, {
-            itemId,
-            excludeId: prevTask.id,
-            slot,
-            trackId: prevTask.trackId,
-            ref: { type: 'task', id: prevTask.id },
-            title:
-              prevTask.trackId === 'research' && (nextStepVal || prevTask.nextStep)
-                ? nextStepVal || prevTask.nextStep
-                : prevTask.title,
-            subtitle:
-              prevTask.trackId === 'research' && (nextStepVal || prevTask.nextStep)
-                ? prevTask.title
-                : null,
-          });
-          addedCompletedItemId = itemId;
-        }
-      } else if (isMinLine) {
-        await setDayLogMinLineDone(store, dayKey, true);
-      }
-
-      // Write session record LAST (idempotent via pre-generated session ID, P0-2 demoTrial tag)
-      await store.put('sessions', {
-        id: activeSession.id,
-        trackId: activeSession.trackId,
-        ref: refClean,
-        startedAt: startIso,
-        endedAt: endIso,
-        pausedMs: totalPausedMs,
-        pauses,
+      savedResult = await saveSessionReflection({
+        store,
+        activeSession,
+        endedAtMs,
+        dayStartHour,
         rating,
         nextStep: nextStepVal,
         position: posVal,
-        source: 'timer',
-        dayKey,
-        ...(isDemoMode ? { demoTrial: true } : {}),
-        createdAt: endIso,
-        updatedAt: endIso,
-        deletedAt: null,
+        markDone,
+        title,
+        baseline: saveBaseline,
       });
-
-      await store.clearActiveSession();
     } catch (err) {
       console.error('Session save failed:', err);
       saving = false;
@@ -323,6 +210,15 @@ export function openReflectionSheet({
       showToast(t('common.storageFullError'));
       return;
     }
+
+    const {
+      dayKey,
+      progressId,
+      prevUnitProgress,
+      prevTask,
+      addedCompletedItemId,
+      prevMinLineDone,
+    } = savedResult;
 
     close('saved');
     if (onSaved) onSaved();

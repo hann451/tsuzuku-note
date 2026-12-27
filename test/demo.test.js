@@ -6,6 +6,10 @@ import {
   seedDemoIfNeeded,
   summarizeDemoData,
 } from '../src/domain/demo.js';
+import {
+  isDemoSessionTarget,
+  saveSessionReflection,
+} from '../src/domain/session.js';
 import { createLocalAdapter } from '../src/store/adapters/local.js';
 import { createStore } from '../src/store/index.js';
 
@@ -351,4 +355,233 @@ test('Brief 7 #1 + Swarm: restoreDemoData revives ONLY cleared demo IDs and neve
   assert.equal(u4AfterUndo.status, 'learning');
   assert.equal(u4AfterUndo.totalMin, 12);
   assert.notEqual(u4AfterUndo.demo, true);
+});
+
+test('P1-A (Reaudit): toggling/measuring demo tasks, todos, and units preserves demo:true so clearDemoData removes them', async () => {
+  const store = createMemoryStore();
+  await store.init();
+  await seedDemoIfNeeded(store, samplePack, new Date(2026, 11, 26, 10, 0, 0));
+
+  // 1. Toggling a demo todo preserves demo:true (does NOT pass demo:false)
+  const demoTodo = await store.get('todos', 'td_demo_01');
+  assert.equal(demoTodo.demo, true);
+  await store.put('todos', {
+    ...demoTodo,
+    done: true,
+    doneAt: '2026-12-26T10:10:00+09:00',
+  });
+  assert.equal((await store.get('todos', 'td_demo_01')).demo, true);
+
+  // 2. Toggling a demo task done preserves demo:true
+  const demoTask2 = await store.get('tasks', 't_demo_02');
+  assert.equal(demoTask2.demo, true);
+  await store.put('tasks', {
+    ...demoTask2,
+    status: 'done',
+    doneAt: '2026-12-26T10:15:00+09:00',
+  });
+  assert.equal((await store.get('tasks', 't_demo_02')).demo, true);
+
+  // 3. Measuring a demo task via saveSessionReflection preserves demo:true on the task
+  const startMs = Date.parse('2026-12-26T10:20:00+09:00');
+  const endMs = startMs + 15 * 60000;
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_measure_demo_task',
+      trackId: 'assignment',
+      ref: { type: 'task', id: 't_demo_01', title: 'レポート第3回' },
+      startedAt: '2026-12-26T10:20:00+09:00',
+      startedAtMs: startMs,
+      pausedMs: 0,
+      pauses: [],
+      pausedAtMs: null,
+    },
+    endedAtMs: endMs,
+    rating: 2,
+    nextStep: '試しに更新した次の一手',
+    markDone: true,
+    title: 'レポート第3回',
+  });
+  assert.equal(
+    (await store.get('tasks', 't_demo_01')).demo,
+    true,
+    'Measuring/completing a demo task must keep demo:true'
+  );
+
+  // 4. Measuring & completing a demo unit via saveSessionReflection preserves demo:true on unitProgress
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_measure_demo_unit',
+      trackId: 'exam',
+      ref: { type: 'unit', id: 'u-1', packId: 'fe-sample', title: '単元1' },
+      startedAt: '2026-12-26T10:40:00+09:00',
+      startedAtMs: Date.parse('2026-12-26T10:40:00+09:00'),
+      pausedMs: 0,
+      pauses: [],
+      pausedAtMs: null,
+    },
+    endedAtMs: Date.parse('2026-12-26T10:55:00+09:00'),
+    rating: 3,
+    markDone: true,
+    title: '単元1',
+  });
+  assert.equal(
+    (await store.get('unitProgress', 'fe-sample:u-1')).demo,
+    true,
+    'Measuring/completing a demo unit must keep demo:true'
+  );
+
+  // 5. Editing a demo task via edit form explicitly passes demo:false -> survives clearDemoData
+  const demoTask3 = await store.get('tasks', 't_demo_03');
+  await store.put('tasks', {
+    ...demoTask3,
+    demo: false,
+    title: '自分の研究に書き換えた',
+  });
+
+  // Clearing demo removes all merely toggled/measured demo items, keeping ONLY the edited one
+  await clearDemoData(store, { includeTrialSessions: true });
+  assert.deepEqual(
+    (await store.list('tasks')).map((tk) => tk.id),
+    ['t_demo_03']
+  );
+  assert.deepEqual(await store.list('todos'), []);
+  assert.deepEqual(await store.list('unitProgress'), []);
+  assert.deepEqual(await store.list('sessions'), []);
+});
+
+test('P1-B (Reaudit): demoTrial is tagged ONLY when studying a demo:true target; real user tasks/units/minline survive clearDemoData', async () => {
+  const store = createMemoryStore();
+  await store.init();
+  await seedDemoIfNeeded(store, samplePack, new Date(2026, 11, 26, 10, 0, 0));
+  assert.equal((await store.getMeta()).demoMode, true);
+
+  // User adds their own real task while demoMode is still active
+  await store.put('tasks', {
+    id: 't_my_real_task',
+    trackId: 'assignment',
+    title: '自分の本番レポート',
+    status: 'open',
+    dueOn: '2026-12-30',
+  });
+
+  // Pure helper checks
+  const demoTask = await store.get('tasks', 't_demo_01');
+  const realTask = await store.get('tasks', 't_my_real_task');
+  const demoUnit = await store.get('unitProgress', 'fe-sample:u-1');
+  assert.equal(
+    isDemoSessionTarget({ activeSession: { ref: { type: 'task', id: 't_demo_01' } }, prevTask: demoTask }),
+    true
+  );
+  assert.equal(
+    isDemoSessionTarget({ activeSession: { ref: { type: 'task', id: 't_my_real_task' } }, prevTask: realTask }),
+    false
+  );
+  assert.equal(
+    isDemoSessionTarget({ activeSession: { ref: { type: 'unit', id: 'u-1', packId: 'fe-sample' } }, prevUnitProgress: demoUnit }),
+    true
+  );
+  assert.equal(
+    isDemoSessionTarget({ activeSession: { ref: { type: 'unit', id: 'u-3', packId: 'fe-sample' } }, prevUnitProgress: null }),
+    false
+  );
+  assert.equal(
+    isDemoSessionTarget({ activeSession: { ref: { type: 'minline' } } }),
+    false
+  );
+
+  // 1. Measure user's own real task during demoMode -> MUST NOT have demoTrial
+  const t1Start = Date.parse('2026-12-26T11:00:00+09:00');
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_real_task',
+      trackId: 'assignment',
+      ref: { type: 'task', id: 't_my_real_task', title: '自分の本番レポート' },
+      startedAt: '2026-12-26T11:00:00+09:00',
+      startedAtMs: t1Start,
+      pausedMs: 0,
+      pauses: [],
+      pausedAtMs: null,
+    },
+    endedAtMs: t1Start + 25 * 60000,
+    rating: 3,
+    nextStep: '図2を作成',
+    title: '自分の本番レポート',
+  });
+  const realTaskSession = await store.get('sessions', 's_real_task');
+  assert.notEqual(realTaskSession.demoTrial, true);
+
+  // 2. Measure untouched non-demo unit (u-3) during demoMode -> MUST NOT have demoTrial
+  const t2Start = Date.parse('2026-12-26T11:30:00+09:00');
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_real_unit',
+      trackId: 'exam',
+      ref: { type: 'unit', id: 'u-3', packId: 'fe-sample', title: '単元3' },
+      startedAt: '2026-12-26T11:30:00+09:00',
+      startedAtMs: t2Start,
+      pausedMs: 0,
+      pauses: [],
+      pausedAtMs: null,
+    },
+    endedAtMs: t2Start + 20 * 60000,
+    rating: 2,
+    title: '単元3',
+  });
+  assert.notEqual((await store.get('sessions', 's_real_unit')).demoTrial, true);
+
+  // 3. Measure demo task (t_demo_01) -> MUST have demoTrial: true
+  const t3Start = Date.parse('2026-12-26T12:00:00+09:00');
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_demo_task_trial',
+      trackId: 'assignment',
+      ref: { type: 'task', id: 't_demo_01', title: 'レポート第3回' },
+      startedAt: '2026-12-26T12:00:00+09:00',
+      startedAtMs: t3Start,
+      pausedMs: 0,
+      pauses: [],
+      pausedAtMs: null,
+    },
+    endedAtMs: t3Start + 10 * 60000,
+    rating: 2,
+    title: 'レポート第3回',
+  });
+  assert.equal((await store.get('sessions', 's_demo_task_trial')).demoTrial, true);
+
+  // 4. Measure demo unit (u-1) -> MUST have demoTrial: true
+  const t4Start = Date.parse('2026-12-26T12:20:00+09:00');
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_demo_unit_trial',
+      trackId: 'exam',
+      ref: { type: 'unit', id: 'u-1', packId: 'fe-sample', title: '単元1' },
+      startedAt: '2026-12-26T12:20:00+09:00',
+      startedAtMs: t4Start,
+      pausedMs: 0,
+      pauses: [],
+      pausedAtMs: null,
+    },
+    endedAtMs: t4Start + 10 * 60000,
+    rating: 2,
+    title: '単元1',
+  });
+  assert.equal((await store.get('sessions', 's_demo_unit_trial')).demoTrial, true);
+
+  // Clear demo with default includeTrialSessions: true
+  const summary = summarizeDemoData(store);
+  assert.equal(summary.trialSessions, 2);
+  assert.equal(summary.user.sessions, 2);
+
+  await clearDemoData(store, { includeTrialSessions: true });
+  const remainingSessionIds = (await store.list('sessions')).map((s) => s.id).sort();
+  assert.deepEqual(remainingSessionIds, ['s_real_task', 's_real_unit']);
+  assert.ok(await store.get('tasks', 't_my_real_task'));
+  assert.ok(await store.get('unitProgress', 'fe-sample:u-3'));
 });

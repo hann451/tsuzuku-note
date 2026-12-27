@@ -226,7 +226,6 @@ export function openManualSessionSheet({ store, pack, settings, sessions, todayK
           chosenDay === todayKey ? new Date() : parseDayKey(chosenDay);
         const startDate = new Date(endDate.getTime() - mins * 60000);
         const nowIso = formatLocalISO(new Date());
-        const isDemoMode = Boolean(store.snapshot().meta?.demoMode);
 
         try {
           await store.put('sessions', {
@@ -242,7 +241,6 @@ export function openManualSessionSheet({ store, pack, settings, sessions, todayK
             position: null,
             source: 'manual',
             dayKey: chosenDay,
-            ...(isDemoMode ? { demoTrial: true } : {}),
             createdAt: nowIso,
             updatedAt: nowIso,
             deletedAt: null,
@@ -386,8 +384,9 @@ function openEditSessionSheet({ session, store, pack, settings, onRefresh }) {
         const nowIso = formatLocalISO(new Date());
 
         try {
+          const { demoTrial: _dropTrial, ...sessionRest } = session;
           await store.put('sessions', {
-            ...session,
+            ...sessionRest,
             demo: false,
             trackId,
             startedAt: formatLocalISO(startDate),

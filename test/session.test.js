@@ -6,8 +6,9 @@ import {
   discardActiveSession,
   isCompactLandscape,
   resolveSessionContext,
+  saveSessionReflection,
 } from '../src/domain/session.js';
-import { createLocalAdapter } from '../src/store/adapters/local.js';
+import { createLocalAdapter, keyFor } from '../src/store/adapters/local.js';
 import { createStore } from '../src/store/index.js';
 
 function createMemoryStore() {
@@ -220,4 +221,92 @@ test('Brief 7 #3: discardActiveSession clears activeSession without saving any r
   // Calling discard when nothing is active is a safe no-op
   const noop = await discardActiveSession(store);
   assert.deepEqual(noop, { discarded: false, sessionId: null });
+});
+
+test('P1-C (Reaudit): retrying session save after QuotaExceededError rolls back and never double-counts unitProgress totalMin or review stage', async () => {
+  const map = new Map();
+  let failSessionsOnce = false;
+  const storage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => {
+      if (k === keyFor('sessions') && failSessionsOnce) {
+        failSessionsOnce = false;
+        const err = new Error('QuotaExceededError');
+        err.name = 'QuotaExceededError';
+        throw err;
+      }
+      map.set(k, String(v));
+    },
+    removeItem: (k) => map.delete(k),
+  };
+  const store = createStore(createLocalAdapter({ storage }));
+  await store.init();
+
+  // Existing progress: stage 0, totalMin 30
+  await store.put('unitProgress', {
+    id: 'fe-sample:fe-a-0101',
+    packId: 'fe-sample',
+    unitId: 'fe-a-0101',
+    status: 'learning',
+    review: { stage: 0, dueOn: '2026-12-27', lastRating: 2 },
+    lastStudiedAt: '2026-12-26T10:00:00+09:00',
+    totalMin: 30,
+  });
+
+  const startMs = Date.parse('2026-12-27T10:00:00+09:00');
+  const endMs = startMs + 20 * 60000;
+  const activeSession = {
+    id: 's_retry_01',
+    trackId: 'exam',
+    ref: { type: 'unit', id: 'fe-a-0101', packId: 'fe-sample', title: '基数変換と数値表現' },
+    startedAt: '2026-12-27T10:00:00+09:00',
+    startedAtMs: startMs,
+    pausedMs: 0,
+    pauses: [],
+    pausedAtMs: null,
+  };
+  await store.setActiveSession(activeSession);
+
+  const baseline = { captured: false, prevUnitProgress: null, prevTask: null, prevMinLineDone: false };
+  failSessionsOnce = true;
+
+  // First attempt fails on sessions write -> unitProgress must roll back to 30 min / stage 0
+  await assert.rejects(
+    () =>
+      saveSessionReflection({
+        store,
+        activeSession,
+        endedAtMs: endMs,
+        rating: 3,
+        title: '基数変換と数値表現',
+        baseline,
+      }),
+    /QuotaExceededError/
+  );
+  const afterFail = await store.get('unitProgress', 'fe-sample:fe-a-0101');
+  assert.equal(afterFail.totalMin, 30, 'Failed write must roll back totalMin');
+  assert.equal(afterFail.review.stage, 0, 'Failed write must roll back review stage');
+  assert.ok(store.getActiveSession(), 'activeSession must remain intact on failed save');
+
+  // Even if rollback were skipped (simulate stuck intermediate write), baseline snapshot prevents double-counting
+  await store.put('unitProgress', {
+    ...afterFail,
+    totalMin: 50,
+    review: { stage: 1, dueOn: '2026-12-30', lastRating: 3 },
+  });
+
+  // Second attempt succeeds -> totalMin must be 30 + 20 = 50 (NOT 70), stage must be 1 (NOT 2)
+  await saveSessionReflection({
+    store,
+    activeSession,
+    endedAtMs: endMs,
+    rating: 3,
+    title: '基数変換と数値表現',
+    baseline,
+  });
+  const afterRetry = await store.get('unitProgress', 'fe-sample:fe-a-0101');
+  assert.equal(afterRetry.totalMin, 50);
+  assert.equal(afterRetry.review.stage, 1);
+  assert.equal(store.getActiveSession(), null);
+  assert.ok(await store.get('sessions', 's_retry_01'));
 });

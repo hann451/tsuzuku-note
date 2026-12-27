@@ -44,12 +44,12 @@ export function validateExportPayload(data) {
 }
 
 /**
- * Summarize active (non-deleted, non-demo) record counts for a backup or store snapshot.
+ * Summarize active (non-deleted, non-demo, non-demoTrial) record counts for a backup or store snapshot.
  */
 export function summarizePayloadCounts(data) {
   const countActive = (arr) =>
     Array.isArray(arr)
-      ? arr.filter((r) => r && !r.deletedAt && r.demo !== true).length
+      ? arr.filter((r) => r && !r.deletedAt && r.demo !== true && r.demoTrial !== true).length
       : 0;
   const tasks = countActive(data?.tasks);
   const todos = countActive(data?.todos);
@@ -63,6 +63,44 @@ export function summarizePayloadCounts(data) {
     unitProgress,
     total: tasks + todos + sessions + unitProgress,
     hasCustomPack: Boolean(data?.customPack),
+  };
+}
+
+/**
+ * Summarize active records created or updated strictly after a given ISO timestamp
+ * (used to warn the user what will be lost if they undo a previous import, P1-D).
+ */
+export function summarizePostImportChanges(snapshot, savedAtIso) {
+  const savedMs = Date.parse(savedAtIso || '');
+  const hasValidCutoff = Number.isFinite(savedMs);
+
+  const countModifiedAfter = (arr) => {
+    if (!Array.isArray(arr)) return 0;
+    let count = 0;
+    for (const r of arr) {
+      if (!r || r.deletedAt || r.demo === true) continue;
+      if (!hasValidCutoff) {
+        count += 1;
+        continue;
+      }
+      const ts = Date.parse(r.updatedAt || r.createdAt || '');
+      if (Number.isFinite(ts) && ts > savedMs) {
+        count += 1;
+      }
+    }
+    return count;
+  };
+
+  const tasks = countModifiedAfter(snapshot?.tasks);
+  const todos = countModifiedAfter(snapshot?.todos);
+  const sessions = countModifiedAfter(snapshot?.sessions);
+  const unitProgress = countModifiedAfter(snapshot?.unitProgress);
+  return {
+    tasks,
+    todos,
+    sessions,
+    unitProgress,
+    total: tasks + todos + sessions + unitProgress,
   };
 }
 

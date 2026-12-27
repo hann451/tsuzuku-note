@@ -95,14 +95,15 @@ export function mergeSettings(existing, incoming) {
 }
 
 /**
- * Filter out active demo-seeded records (demo: true without deletedAt) on import,
- * while preserving demo tombstones (deletedAt != null) so deletions stay recorded.
+ * Filter out active demo-seeded records (demo: true) and active demo trial sessions
+ * (demoTrial: true) on import, while preserving tombstones (deletedAt != null)
+ * so deletions stay recorded (P1-2, P2-5).
  */
 function stripActiveDemoRecords(list) {
   if (!Array.isArray(list)) return [];
   return list.filter((rec) => {
     if (!rec || typeof rec !== 'object') return false;
-    if (rec.demo === true && !rec.deletedAt) return false;
+    if ((rec.demo === true || rec.demoTrial === true) && !rec.deletedAt) return false;
     return true;
   });
 }

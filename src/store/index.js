@@ -9,6 +9,15 @@ import {
 } from './migrate.js';
 import { createLocalAdapter, createDefaultSettings, USER_ID } from './adapters/local.js';
 
+export const PRE_IMPORT_BACKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function isPreImportBackupExpired(backup, nowMs = Date.now()) {
+  if (!backup || typeof backup !== 'object') return true;
+  const savedMs = Date.parse(backup.savedAt || '');
+  if (!Number.isFinite(savedMs)) return true;
+  return nowMs - savedMs > PRE_IMPORT_BACKUP_TTL_MS;
+}
+
 /**
  * Create a Store instance wrapping an adapter (Design 5-2).
  * All mutating/reading methods are async so cloud adapters can replace local.js later,
@@ -35,7 +44,15 @@ export function createStore(adapter = createLocalAdapter()) {
 
   return {
     async init() {
-      return adapter.init();
+      const res = await adapter.init();
+      // Auto-prune expired pre-import backup on startup (P1-D, P2-7)
+      if (adapter.readPreImportBackupSync && adapter.writePreImportBackupSync) {
+        const existingBackup = adapter.readPreImportBackupSync();
+        if (existingBackup && isPreImportBackupExpired(existingBackup)) {
+          adapter.writePreImportBackupSync(null);
+        }
+      }
+      return res;
     },
 
     getPersistenceStatus() {
@@ -188,16 +205,32 @@ export function createStore(adapter = createLocalAdapter()) {
       return pack;
     },
 
-    getPreImportBackup() {
-      return adapter.readPreImportBackupSync ? adapter.readPreImportBackupSync() : null;
+    getPreImportBackup(nowMs = Date.now()) {
+      if (!adapter.readPreImportBackupSync) return null;
+      const backup = adapter.readPreImportBackupSync();
+      if (!backup) return null;
+      if (isPreImportBackupExpired(backup, nowMs)) {
+        if (adapter.writePreImportBackupSync) {
+          adapter.writePreImportBackupSync(null);
+        }
+        return null;
+      }
+      return backup;
     },
 
-    async restorePreImportBackup() {
+    async clearPreImportBackup() {
+      if (adapter.writePreImportBackupSync) {
+        adapter.writePreImportBackupSync(null);
+      }
+      emit({ type: 'clearPreImportBackup' });
+    },
+
+    async restorePreImportBackup(nowMs = Date.now()) {
       if (!adapter.readPreImportBackupSync) return null;
       if (adapter.readActiveSessionSync()) {
         throw new Error('計測中のセッションがあるため取り消せません');
       }
-      const backup = adapter.readPreImportBackupSync();
+      const backup = this.getPreImportBackup(nowMs);
       if (!backup || typeof backup !== 'object') {
         return null;
       }
@@ -235,6 +268,10 @@ export function createStore(adapter = createLocalAdapter()) {
     async markExported(exportedAt = formatLocalISO(new Date())) {
       const settings = adapter.readSettingsSync();
       adapter.writeSettingsSync({ ...settings, lastExportAt: exportedAt });
+      // Drop older 1-gen preImportBackup once the user successfully exports a fresh backup (P1-D, P2-7)
+      if (adapter.writePreImportBackupSync && adapter.readPreImportBackupSync?.()) {
+        adapter.writePreImportBackupSync(null);
+      }
       emit({ type: 'export', exportedAt });
       return exportedAt;
     },
@@ -277,8 +314,9 @@ export function createStore(adapter = createLocalAdapter()) {
         collections: {},
       };
 
-      // Save 1-generation pre-import backup before mutating any data (P0-1)
+      // Save 1-generation pre-import backup before mutating any data (P0-1, P2-7: clear previous first to free space)
       if (adapter.writePreImportBackupSync) {
+        adapter.writePreImportBackupSync(null);
         const preBackup = {
           savedAt: formatLocalISO(new Date()),
           mode,
@@ -289,7 +327,13 @@ export function createStore(adapter = createLocalAdapter()) {
         for (const col of COLLECTIONS) {
           preBackup[col] = adapter.readCollectionSync(col);
         }
-        adapter.writePreImportBackupSync(preBackup);
+        try {
+          adapter.writePreImportBackupSync(preBackup);
+        } catch (backupErr) {
+          // If storage is nearly full, don't block the import itself on the optional undo snapshot
+          adapter.writePreImportBackupSync(null);
+          console.warn('Skipped preImportBackup due to storage limit:', backupErr);
+        }
       }
 
       // Always exit demo mode and strip demo-seeded records before importing real data
@@ -321,7 +365,7 @@ export function createStore(adapter = createLocalAdapter()) {
         for (const col of COLLECTIONS) {
           const existing = adapter
             .readCollectionSync(col)
-            .filter((r) => r && r.demo !== true);
+            .filter((r) => r && ((r.demo !== true && r.demoTrial !== true) || Boolean(r.deletedAt)));
           const { records, stats } = mergeRecords(existing, migrated[col]);
           adapter.writeCollectionSync(col, records);
           report.collections[col] = { ...stats, total: records.length };

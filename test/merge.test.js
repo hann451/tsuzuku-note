@@ -296,3 +296,71 @@ test('P1-2 (Audit): migrateData & importAll strip active demo records while pres
   assert.ok(allTasks.find((r) => r.id === 't_demo_tomb')?.deletedAt);
   assert.equal(allTasks.find((r) => r.id === 't_demo_active'), undefined);
 });
+
+test('P2-5 (Reaudit): migrateData & importAll strip active demoTrial sessions from incoming and local merge while keeping tombstones', async () => {
+  const incomingWithTrial = {
+    meta: { schemaVersion: 2, app: { name: 'つづくノート', version: '0.1.0' } },
+    tasks: [],
+    sessions: [
+      {
+        id: 's_remote_trial_active',
+        demoTrial: true,
+        trackId: 'exam',
+        dayKey: '2026-12-26',
+        deletedAt: null,
+        updatedAt: '2026-12-26T10:00:00+09:00',
+      },
+      {
+        id: 's_remote_trial_tomb',
+        demoTrial: true,
+        trackId: 'exam',
+        dayKey: '2026-12-26',
+        deletedAt: '2026-12-26T10:05:00+09:00',
+        updatedAt: '2026-12-26T10:05:00+09:00',
+      },
+      {
+        id: 's_remote_real',
+        trackId: 'exam',
+        dayKey: '2026-12-26',
+        deletedAt: null,
+        updatedAt: '2026-12-26T11:00:00+09:00',
+      },
+    ],
+    unitProgress: [],
+    dayLogs: [],
+    todos: [],
+  };
+
+  const migrated = migrateData(incomingWithTrial);
+  assert.deepEqual(
+    migrated.sessions.map((s) => s.id),
+    ['s_remote_trial_tomb', 's_remote_real']
+  );
+
+  // Merge mode also strips active local demoTrial sessions when leaving demoMode while keeping local tombstones
+  const store = createStore(createLocalAdapter({ storage: createMockStorage() }));
+  await store.init();
+  await store.put('sessions', {
+    id: 's_local_trial_active',
+    demoTrial: true,
+    trackId: 'exam',
+    dayKey: '2026-12-26',
+  });
+  await store.put('sessions', {
+    id: 's_local_trial_tomb',
+    demoTrial: true,
+    trackId: 'exam',
+    dayKey: '2026-12-26',
+    deletedAt: '2026-12-26T09:50:00+09:00',
+    updatedAt: '2026-12-26T09:50:00+09:00',
+  });
+  await store.importAll(incomingWithTrial, 'merge');
+  assert.deepEqual(
+    (await store.list('sessions')).map((s) => s.id),
+    ['s_remote_real']
+  );
+  const allMerged = await store.list('sessions', { includeDeleted: true });
+  assert.ok(allMerged.find((s) => s.id === 's_local_trial_tomb')?.deletedAt);
+  assert.ok(allMerged.find((s) => s.id === 's_remote_trial_tomb')?.deletedAt);
+  assert.equal(allMerged.find((s) => s.id === 's_local_trial_active'), undefined);
+});
