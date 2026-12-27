@@ -10,12 +10,18 @@ const WEEKDAY_LABELS = ['月', '', '水', '', '金', '', ''];
  * - Regular/Wide (>=600px): 26 weeks
  * - Tapping any cell displays that day's total in the tooltip line.
  */
-export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
+export function createHeatmap({
+  sessions = [],
+  dayLogs = [],
+  todayKey,
+  selectedDayKey: initialSelectedDayKey = todayKey,
+  onSelectDay = null,
+}) {
   const root = document.createElement('div');
   root.className = 'heatmap-wrap';
 
   const mq = globalThis.matchMedia?.('(min-width: 600px)');
-  let selectedDayKey = null;
+  let selectedDayKey = initialSelectedDayKey || todayKey;
 
   function render() {
     root.innerHTML = '';
@@ -131,6 +137,7 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
           btn.addEventListener('click', () => {
             selectedDayKey = cell.dayKey;
             updateTooltip(cell);
+            if (onSelectDay) onSelectDay(cell.dayKey);
           });
           btn.addEventListener('keydown', (e) => {
             let nextRow = row;
@@ -150,6 +157,7 @@ export function createHeatmap({ sessions = [], dayLogs = [], todayKey }) {
                 selectedDayKey = targetCell.dayKey;
                 updateTooltip(targetCell);
                 targetBtn.focus();
+                if (onSelectDay) onSelectDay(targetCell.dayKey);
               }
             }
           });

@@ -9,8 +9,8 @@
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-c0cf8cd7cf';
-const CONTENT_CACHE = 'content-90bb9d110d';
+const SHELL_CACHE = 'shell-12a8ae10e5';
+const CONTENT_CACHE = 'content-3bc2bfb271';
 
 const SHELL_ASSETS = [
   './',

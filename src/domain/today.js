@@ -1,10 +1,11 @@
-import { addDays, diffDays, formatLocalISO, getCalendarDayKey, getDayKey, parseDayKey } from './daykey.js';
+import { addDays, diffDays, formatLocalISO, formatShortDateJa, getCalendarDayKey, getDayKey, parseDayKey } from './daykey.js';
 import { computeReviewQueue } from './review.js';
 import { computeActiveElapsedMs } from './session.js';
 
-export const ASSIGNMENT_SECTION_LIMIT = 5;
-export const TODO_VISIBLE_LIMIT = 5;
+export const ASSIGNMENT_SECTION_LIMIT = 3;
+export const TODO_VISIBLE_LIMIT = 3;
 export const EXAM_SECTION_LIMIT = 3;
+export const RESEARCH_SECTION_LIMIT = 2;
 
 export function makeTargetKey(ref) {
   if (!ref || !ref.type) return null;
@@ -576,6 +577,7 @@ export function computeTodaySections({
   todayKey,
   deadlineDayKey = todayKey,
   resumeCard = null,
+  heroKey = undefined,
   dayStartHour = null,
 }) {
   const effectiveDayStartHour = dayStartHour ?? settings?.dayStartHour ?? 4;
@@ -591,9 +593,24 @@ export function computeTodaySections({
     excluded.add(id);
     hiddenOrDeferred.add(id);
   }
-  if (resumeCard?.targetKey) excluded.add(resumeCard.targetKey);
-  if (resumeCard?.excludeId) excluded.add(resumeCard.excludeId);
-  if (resumeCard?.ref?.id) excluded.add(resumeCard.ref.id);
+  if (heroKey !== undefined) {
+    if (typeof heroKey === 'string' && heroKey) {
+      excluded.add(heroKey);
+      if (heroKey.startsWith('task:')) {
+        excluded.add(heroKey.slice(5));
+      } else if (heroKey.startsWith('unit:')) {
+        const parts = heroKey.split(':');
+        if (parts.length >= 3) {
+          excluded.add(`${parts[1]}:${parts[2]}`);
+          excluded.add(parts[2]);
+        }
+      }
+    }
+  } else {
+    if (resumeCard?.targetKey) excluded.add(resumeCard.targetKey);
+    if (resumeCard?.excludeId) excluded.add(resumeCard.excludeId);
+    if (resumeCard?.ref?.id) excluded.add(resumeCard.ref.id);
+  }
 
   const taskById = new Map();
   for (const tk of tasks || []) {
@@ -855,16 +872,23 @@ export function computeTodaySections({
     }
   }
 
-  // Section 3: Research themes (all open research themes; hidden/deferred excluded)
-  const researchItems = (tasks || [])
+  // Section 3: Research themes (max RESEARCH_SECTION_LIMIT open themes; excluded/hero skipped)
+  const remainingResearchSlots = Math.max(
+    0,
+    RESEARCH_SECTION_LIMIT - completedResearch.length
+  );
+  const allOpenResearch = (tasks || [])
     .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.trackId === 'research')
-    .filter((tk) => !hiddenOrDeferred.has(tk.id) && !hiddenOrDeferred.has(`task:${tk.id}`))
+    .filter((tk) => !excluded.has(tk.id) && !excluded.has(`task:${tk.id}`))
     .slice()
     .sort((a, b) => {
       const ua = a.updatedAt || a.createdAt || '';
       const ub = b.updatedAt || b.createdAt || '';
       return ub > ua ? 1 : ub < ua ? -1 : 0;
-    })
+    });
+
+  const researchItems = allOpenResearch
+    .slice(0, remainingResearchSlots)
     .map((tk) => ({
       itemId: `task:${tk.id}`,
       excludeId: tk.id,
@@ -878,6 +902,7 @@ export function computeTodaySections({
       dueOn: tk.dueOn || null,
       task: tk,
     }));
+  const otherResearchCount = Math.max(0, allOpenResearch.length - researchItems.length);
 
   return {
     todoAndAssignments: {
@@ -900,6 +925,8 @@ export function computeTodaySections({
     research: {
       items: researchItems,
       completedItems: completedResearch,
+      otherResearchCount,
+      limit: RESEARCH_SECTION_LIMIT,
     },
   };
 }
@@ -1138,16 +1165,34 @@ export function pickNextAction(state = {}, now = new Date()) {
     .slice()
     .sort((a, b) => (a.dueOn > b.dueOn ? -1 : a.dueOn < b.dueOn ? 1 : 0)); // nearest due first
 
+  // Precompute latest session position & nextStep per unit for Tier 4 & 5
+  const latestUnitSessionInfo = new Map();
+  for (const s of sessions || []) {
+    if (!s || s.deletedAt || s.ref?.type !== 'unit' || !s.ref?.id) continue;
+    const tMs = new Date(s.endedAt || s.createdAt || 0).getTime();
+    const prev = latestUnitSessionInfo.get(s.ref.id);
+    if (!prev || tMs > prev.tMs) {
+      latestUnitSessionInfo.set(s.ref.id, {
+        tMs,
+        position: typeof s.position === 'string' && s.position.trim() ? s.position.trim() : (prev?.position || null),
+        nextStep: typeof s.nextStep === 'string' && s.nextStep.trim() ? s.nextStep.trim() : (prev?.nextStep || null),
+      });
+    }
+  }
+
   for (const tk of dueTasks) {
     const diff = diffDays(deadlineDayKey, tk.dueOn);
+    const [, dm, dd] = tk.dueOn.split('-');
+    const mdLabel = `${Number(dm)}/${Number(dd)}`;
     pushCandidate({
       tier: 'dueToday',
       key: `task:${tk.id}`,
       trackId: 'assignment',
       ref: { type: 'task', id: tk.id, title: tk.title },
       title: tk.title,
-      reason: diff === 0 ? '締切 今日' : '締切 確認',
+      reason: diff === 0 ? '締切 今日' : `締切 ${mdLabel}`,
       nextStep: tk.nextStep?.trim() || null,
+      position: tk.position?.trim() || null,
       unitId: null,
       task: tk,
       ctaLabel: '▶ 始める',
@@ -1187,6 +1232,7 @@ export function pickNextAction(state = {}, now = new Date()) {
           : hasQuizWrong
             ? 'クイズ復習'
             : '復習の時期';
+      const uInfo = latestUnitSessionInfo.get(unit.id) || null;
       pushCandidate({
         tier: 'review',
         key,
@@ -1194,7 +1240,8 @@ export function pickNextAction(state = {}, now = new Date()) {
         ref: { type: 'unit', id: unit.id, packId: pack.packId, title: unit.title },
         title: unit.title,
         reason,
-        nextStep: null,
+        nextStep: uInfo?.nextStep || null,
+        position: uInfo?.position || null,
         unitId: unit.id,
         unit,
         ctaLabel: '▶ 始める',
@@ -1228,6 +1275,7 @@ export function pickNextAction(state = {}, now = new Date()) {
 
     for (const unit of nextUnits.slice(0, 4)) {
       const key = `unit:${pack.packId}:${unit.id}`;
+      const uInfo = latestUnitSessionInfo.get(unit.id) || null;
       pushCandidate({
         tier: 'nextUnit',
         key,
@@ -1235,7 +1283,8 @@ export function pickNextAction(state = {}, now = new Date()) {
         ref: { type: 'unit', id: unit.id, packId: pack.packId, title: unit.title },
         title: unit.title,
         reason: progressByUnit.get(unit.id)?.status === 'learning' ? '学習中の単元' : '次の未着手単元',
-        nextStep: null,
+        nextStep: uInfo?.nextStep || null,
+        position: uInfo?.position || null,
         unitId: unit.id,
         unit,
         ctaLabel: '▶ 始める',

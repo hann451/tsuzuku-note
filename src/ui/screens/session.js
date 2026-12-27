@@ -1,17 +1,18 @@
 import {
   resolveEffectiveLinks,
-  resolveLinkHref,
   resolveSessionLinks,
   resolveTrackLabel,
   sanitizeAllowedHref,
 } from '../../content/loader.js';
 import {
+  addDays,
   formatDurationJa,
   formatElapsed,
   formatLocalISO,
   formatSessionDurationJa,
-  formatTimeHHMM,
   formatTimeJa,
+  getCalendarDayKey,
+  getDayKey,
   getDurationMinutesFloor,
 } from '../../domain/daykey.js';
 import { resolveVisualHrefForUnit } from '../../domain/quiz.js';
@@ -28,7 +29,7 @@ import {
   setDayLogMinLineDone,
 } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
-import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
+import { createIcon, createTrackShape } from '../icon.js';
 import { createChip, createChipGroup } from '../components/chip.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
@@ -122,7 +123,7 @@ export function openStaleSessionSheet({
 
       const discardBtn = document.createElement('button');
       discardBtn.type = 'button';
-      discardBtn.className = 'btn btn-danger btn-lg pressable';
+      discardBtn.className = 'text-link-btn text-link-btn--danger pressable stale-discard-link';
       discardBtn.textContent = t('session.discard');
       discardBtn.addEventListener('click', () => {
         confirmDiscardActiveSession({
@@ -243,27 +244,17 @@ export function openReflectionSheet({
     close('saved');
     if (onSaved) onSaved();
 
-    // P1-4a & P1-4b: 1.2s M-grow completion feedback overlay (no extra tap required)
+    // P3-2: Completion feedback banner (remove 60-min denominator bar; show only +N分 今日合計 + status change)
     if (typeof document !== 'undefined' && durationMin >= 1) {
       const ov = document.createElement('div');
       ov.className = 'session-grow-banner';
       ov.setAttribute('role', 'status');
-      const goalMin = Math.max(60, todayTotalsAfter.totalMin);
-      const fromPct = Math.min(100, Math.round((prevDayMin / goalMin) * 100));
-      const toPct = Math.min(100, Math.round((todayTotalsAfter.totalMin / goalMin) * 100));
 
       const headline = document.createElement('div');
       headline.className = 'session-grow-head tabular';
       headline.textContent = `＋${durationMin}分　今日 ${formatDurationJa(todayTotalsAfter.totalMin)}`;
 
-      const track = document.createElement('div');
-      track.className = 'session-grow-track';
-      const fill = document.createElement('div');
-      fill.className = 'session-grow-fill';
-      fill.style.width = `${fromPct}%`;
-      track.appendChild(fill);
-
-      ov.append(headline, track);
+      ov.appendChild(headline);
       if (statusChangedLine) {
         const stLine = document.createElement('div');
         stLine.className = 'session-grow-status';
@@ -271,9 +262,6 @@ export function openReflectionSheet({
         ov.appendChild(stLine);
       }
       document.body.appendChild(ov);
-      requestAnimationFrame(() => {
-        fill.style.width = `${toPct}%`;
-      });
       setTimeout(() => {
         ov.classList.add('is-leaving');
         setTimeout(() => ov.remove(), 180);
@@ -338,21 +326,26 @@ export function openReflectionSheet({
     content: () => {
       const wrap = document.createElement('div');
       wrap.className = 'sheet-actions-col';
-      wrap.style.gap = '16px';
+      wrap.style.gap = '14px';
 
-      // UX §12 S8: Hero duration + title summary at top of reflection sheet body
-      const summary = document.createElement('div');
-      summary.className = 'reflect-summary';
-      const durEl = document.createElement('div');
-      durEl.className = 'reflect-summary-duration tabular';
-      durEl.textContent = durationLabel;
-      const titleSummaryEl = document.createElement('div');
-      titleSummaryEl.className = 'reflect-summary-title';
-      titleSummaryEl.textContent = title;
-      summary.append(durEl, titleSummaryEl);
-      wrap.appendChild(summary);
+      // P3-1: Completion checkbox FIRST (only for unit or task)
+      if (isExam || isTask) {
+        const chkRow = document.createElement('label');
+        chkRow.className = 'checkbox-row';
+        doneCheckbox = document.createElement('input');
+        doneCheckbox.type = 'checkbox';
+        doneCheckbox.checked = Boolean(initialMarkDone);
+        const chkText = document.createElement('span');
+        chkText.className = 't-subhead';
+        chkText.style.color = 'var(--ink)';
+        if (isExam) chkText.textContent = t('session.reflectUnitDone');
+        else if (activeSession.trackId === 'research') chkText.textContent = t('session.reflectResearchDone');
+        else chkText.textContent = t('session.reflectTaskDone');
+        chkRow.append(doneCheckbox, chkText);
+        wrap.appendChild(chkRow);
+      }
 
-      // Next step input (17px; no auto-focus on touch devices, P1-8)
+      // Single visible input: "次はどこから？" + 3 quick chips
       const nextField = document.createElement('div');
       nextField.className = 'field';
       const nextLabel = document.createElement('label');
@@ -366,7 +359,6 @@ export function openReflectionSheet({
       nextInput.placeholder = t('session.reflectNextStepPlaceholder');
       nextInput.autocomplete = 'off';
       nextInput.value = initialNextStep || '';
-      // P1-4c: 3 next-step candidate chips
       const nextChips = createChipGroup(
         ['続きから', '5問解く', '図で確認'].map((cand) =>
           createChip({
@@ -388,7 +380,7 @@ export function openReflectionSheet({
         pack,
       });
 
-      // Position input: visible if previous value exists, else collapsed in <details> (UX §12 S9)
+      // P3-1: Position input ALWAYS inside collapsed <details> (initialPos shown in summary & prefilled)
       const initialPos = activeSession.prevPosition || reflectContext.prevPosition || '';
       const posField = document.createElement('div');
       posField.className = 'field';
@@ -404,33 +396,60 @@ export function openReflectionSheet({
       posInput.value = initialPos;
       posField.append(posLabel, posInput);
 
-      if (initialPos) {
-        wrap.appendChild(posField);
-      } else {
-        const posDetails = document.createElement('details');
-        posDetails.className = 'collapse-details';
-        const posSummary = document.createElement('summary');
-        posSummary.className = 'collapse-summary pressable';
-        posSummary.textContent = t('session.reflectPositionToggle');
-        posDetails.append(posSummary, posField);
-        wrap.appendChild(posDetails);
-      }
+      const posDetails = document.createElement('details');
+      posDetails.className = 'collapse-details';
+      const posSummary = document.createElement('summary');
+      posSummary.className = 'collapse-summary pressable';
+      posSummary.textContent = initialPos
+        ? `${t('session.reflectPositionToggle')}（前回: ${initialPos}）`
+        : t('session.reflectPositionToggle');
+      posDetails.append(posSummary, posField);
+      wrap.appendChild(posDetails);
 
-      // Optional completion checkbox
-      if (isExam || isTask) {
-        const chkRow = document.createElement('label');
-        chkRow.className = 'checkbox-row';
-        doneCheckbox = document.createElement('input');
-        doneCheckbox.type = 'checkbox';
-        doneCheckbox.checked = Boolean(initialMarkDone);
-        const chkText = document.createElement('span');
-        chkText.className = 't-subhead';
-        chkText.style.color = 'var(--ink)';
-        if (isExam) chkText.textContent = t('session.reflectUnitDone');
-        else if (activeSession.trackId === 'research') chkText.textContent = t('session.reflectResearchDone');
-        else chkText.textContent = t('session.reflectTaskDone');
-        chkRow.append(doneCheckbox, chkText);
-        wrap.appendChild(chkRow);
+      // Usable2 O-3 & O-4: Ask exam date ONCE after first session (never again if answered or ignored)
+      const priorRealSessions = (snap.sessions || []).filter((s) => s && !s.deletedAt && !s.demo);
+      const shouldAskExamDate =
+        priorRealSessions.length === 0 &&
+        !settings?.examDate &&
+        !snap.meta?.firstSessionExamPromptShown;
+
+      if (shouldAskExamDate) {
+        const nowForPrompt = new Date();
+        const calToday = getCalendarDayKey(nowForPrompt);
+        const studyToday = getDayKey(nowForPrompt, dayStartHour);
+        store
+          .putMeta({ firstSessionExamPromptShown: true, examPromptDayKey: studyToday })
+          .catch(() => {});
+
+        const examBox = document.createElement('div');
+        examBox.className = 'reflect-exam-prompt';
+        const examLbl = document.createElement('span');
+        examLbl.className = 'field-label';
+        examLbl.textContent = '試験日はいつごろ？';
+        const examChips = createChipGroup([
+          createChip({
+            label: '1か月後',
+            onClick: async () => {
+              await store.putSettings({ examDate: addDays(calToday, 30) });
+              examBox.remove();
+            },
+          }),
+          createChip({
+            label: '3か月後',
+            onClick: async () => {
+              await store.putSettings({ examDate: addDays(calToday, 90) });
+              examBox.remove();
+            },
+          }),
+          createChip({
+            label: '未定',
+            onClick: () => {
+              examBox.remove();
+            },
+          }),
+        ]);
+        examBox.append(examLbl, examChips);
+        wrap.appendChild(examBox);
       }
 
       if (!isTouchDevice()) {
@@ -476,6 +495,14 @@ export function openReflectionSheet({
       const footerWrap = document.createElement('div');
       footerWrap.className = 'reflect-footer-actions';
 
+      const skipBtn = document.createElement('button');
+      skipBtn.type = 'button';
+      skipBtn.className = 'text-link-btn pressable';
+      skipBtn.textContent = t('session.reflectSkipRating');
+      skipBtn.addEventListener('click', () => saveWithRating(null, close));
+      saveButtons.push(skipBtn);
+      footerWrap.appendChild(skipBtn);
+
       if (onDiscard && !isUnderOneMin) {
         const discardLink = document.createElement('button');
         discardLink.type = 'button';
@@ -491,14 +518,6 @@ export function openReflectionSheet({
         saveButtons.push(discardLink);
         footerWrap.appendChild(discardLink);
       }
-
-      const skipBtn = document.createElement('button');
-      skipBtn.type = 'button';
-      skipBtn.className = 'text-link-btn pressable';
-      skipBtn.textContent = t('session.reflectSkipRating');
-      skipBtn.addEventListener('click', () => saveWithRating(null, close));
-      saveButtons.push(skipBtn);
-      footerWrap.appendChild(skipBtn);
       foot.appendChild(footerWrap);
 
       return foot;
@@ -553,7 +572,7 @@ export function renderSessionScreen(
   const trackLabel = resolveTrackLabel(activeSession.trackId, settings, pack);
   const title = activeSession.ref?.title || trackLabel;
 
-  // 1. Top bar: Minimize, Track + Title, Clock button
+  // 1. P2-1 Top bar: Minimize, Title only (no track prefix), "…" menu button
   const topbar = document.createElement('header');
   topbar.className = 'session-topbar';
 
@@ -569,22 +588,23 @@ export function renderSessionScreen(
   targetEl.appendChild(createTrackShape(activeSession.trackId, { ariaLabel: trackLabel }));
   const targetText = document.createElement('span');
   targetText.className = 'session-target-text';
-  targetText.textContent = `${trackLabel} · ${title}`;
+  targetText.textContent = title;
   targetEl.appendChild(targetText);
 
-  const clockBtn = document.createElement('button');
-  clockBtn.type = 'button';
-  clockBtn.className = 'session-clock-btn pressable';
-  clockBtn.append(createIcon('clock', { size: 18 }), document.createTextNode(t('session.clockMode')));
+  const moreBtn = document.createElement('button');
+  moreBtn.type = 'button';
+  moreBtn.className = 'icon-btn pressable session-more-btn';
+  moreBtn.setAttribute('aria-label', 'その他');
+  moreBtn.textContent = '…';
 
-  topbar.append(minBtn, targetEl, clockBtn);
+  topbar.append(minBtn, targetEl, moreBtn);
   screen.appendChild(topbar);
 
   // Main layout wrapper (allows 2-col wide landscape when autoClockOnLandscape is OFF)
   const sessionBody = document.createElement('div');
   sessionBody.className = 'session-body';
 
-  // 2. Center: Elapsed time (Hero), Current time, Pause label, External links (only if configured)
+  // 2. P2-2 Center: Elapsed time (Hero), Estimate or Paused note (no nowEl), Prev-position card, Links
   const center = document.createElement('main');
   center.className = 'session-center';
 
@@ -592,16 +612,12 @@ export function renderSessionScreen(
   elapsedEl.className = 'session-elapsed tabular';
   elapsedEl.setAttribute('aria-label', t('session.elapsedAria'));
 
-  const nowEl = document.createElement('div');
-  nowEl.className = 'session-now';
-  nowEl.setAttribute('aria-label', t('session.currentTimeAria'));
-
   const statusNote = document.createElement('div');
-  statusNote.className = 'session-status-note';
+  statusNote.className = 'session-status-note tabular';
 
-  center.append(elapsedEl, nowEl, statusNote);
+  center.append(elapsedEl, statusNote);
 
-  // Resolve session target context (unit status, recommended duration, previous nextStep/position)
+  // Resolve session target context (previous position / nextStep / estimate)
   const sessionCtx = resolveSessionContext({
     activeSession,
     sessions: snap.sessions,
@@ -610,37 +626,6 @@ export function renderSessionScreen(
     pack,
   });
 
-  const contextBlock = document.createElement('div');
-  contextBlock.className = 'session-context';
-
-  // UX §12 S2: Order inside card: ①前回: … -> ②位置: … -> ③status & estimate
-  if (sessionCtx.prevNextStep) {
-    const nextLine = document.createElement('p');
-    nextLine.className = 'session-context-line session-context-next';
-    nextLine.textContent = t('session.prevNextStep', { text: sessionCtx.prevNextStep });
-    contextBlock.appendChild(nextLine);
-  }
-
-  if (sessionCtx.prevPosition) {
-    const posLine = document.createElement('p');
-    posLine.className = 'session-context-line session-context-position tabular';
-    posLine.textContent = t('session.prevPosition', { text: sessionCtx.prevPosition });
-    contextBlock.appendChild(posLine);
-  }
-
-  // Meta line: unit status (○◐◎● + label) & estimated minutes, or task/minline estimate
-  const metaItems = [];
-  if (sessionCtx.targetType === 'unit' && sessionCtx.unitStatus) {
-    const statusLabel = t(`detail.unitStatus.${sessionCtx.unitStatus}`);
-    const statusChip = document.createElement('span');
-    statusChip.className = 'session-meta-item';
-    statusChip.append(
-      createUnitStatusIcon(sessionCtx.unitStatus, { ariaLabel: statusLabel }),
-      document.createTextNode(statusLabel)
-    );
-    metaItems.push(statusChip);
-  }
-
   let estMinutes = sessionCtx.estimatedMin;
   if (sessionCtx.targetType === 'minline') {
     estMinutes =
@@ -648,34 +633,41 @@ export function renderSessionScreen(
       pack?.defaultMinLine?.minutes ??
       t('defaults.minLineMinutes');
   }
-  if (estMinutes != null && Number(estMinutes) > 0) {
-    const estEl = document.createElement('span');
-    estEl.className = 'session-meta-item tabular';
-    estEl.textContent = t('session.estimatedMin', { minutes: estMinutes });
-    metaItems.push(estEl);
-  }
+  const numericEstMin = estMinutes != null && Number(estMinutes) > 0 ? Number(estMinutes) : null;
 
-  if (metaItems.length > 0) {
-    const metaLine = document.createElement('div');
-    metaLine.className = 'session-meta-line';
-    metaItems.forEach((node, idx) => {
-      if (idx > 0) {
-        const sep = document.createElement('span');
-        sep.className = 'session-meta-sep';
-        sep.setAttribute('aria-hidden', 'true');
-        sep.textContent = '·';
-        metaLine.appendChild(sep);
-      }
-      metaLine.appendChild(node);
-    });
-    contextBlock.appendChild(metaLine);
-  }
+  // P2-2: Prev-position card (heading "前回ここまで" + position preferred, nextStep on line 2 if both;
+  // or "はじめての単元です" on first-time unit; NO status chip or meta line)
+  const prevPos = sessionCtx.prevPosition?.trim() || null;
+  const prevNext = sessionCtx.prevNextStep?.trim() || null;
+  const contextBlock = document.createElement('div');
+  contextBlock.className = 'session-context';
 
-  if (contextBlock.childElementCount > 0) {
+  if (prevPos || prevNext) {
+    const ctxHead = document.createElement('div');
+    ctxHead.className = 'session-context-head';
+    ctxHead.textContent = t('today.resumeHeading');
+    contextBlock.appendChild(ctxHead);
+
+    const line1 = document.createElement('p');
+    line1.className = 'session-context-line session-context-next';
+    line1.textContent = prevPos || prevNext;
+    contextBlock.appendChild(line1);
+
+    if (prevPos && prevNext && prevPos !== prevNext) {
+      const line2 = document.createElement('p');
+      line2.className = 'session-context-line session-context-position';
+      line2.textContent = prevNext;
+      contextBlock.appendChild(line2);
+    }
     center.appendChild(contextBlock);
+  } else if (sessionCtx.targetType === 'unit') {
+    const firstNote = document.createElement('p');
+    firstNote.className = 'session-first-unit-note';
+    firstNote.textContent = 'はじめての単元です';
+    center.appendChild(firstNote);
   }
 
-  // P0-4a & P0-4b: Fixed-order outline buttons [解説] [図で見る] [5問解く] for unit sessions (omit missing)
+  // P0-4a & P0-4b: Fixed-order outline buttons [解説] [図で見る] [5問解く] for unit sessions (omit missing / quiz:none)
   const rawSessionLinks = resolveSessionLinks({
     unit: sessionCtx.unit,
     task: sessionCtx.task,
@@ -721,7 +713,7 @@ export function renderSessionScreen(
     }
     const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
     const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
-    if (quizBase) {
+    if (quizBase && sessionCtx.unit.quiz !== 'none') {
       try {
         const qu = new URL(quizBase);
         qu.searchParams.set('unit', sessionCtx.unit.id);
@@ -742,13 +734,6 @@ export function renderSessionScreen(
     }
     links = ordered;
   }
-
-  const hasUnresolvedUnitLinks = Boolean(
-    sessionCtx.targetType === 'unit' &&
-      sessionCtx.unit &&
-      Array.isArray(sessionCtx.unit.links) &&
-      sessionCtx.unit.links.some((l) => !resolveLinkHref(l.href, settings?.links || {}, pack))
-  );
 
   const linksArea = document.createElement('div');
   linksArea.className = 'session-links-area';
@@ -772,6 +757,9 @@ export function renderSessionScreen(
       );
       a.addEventListener('click', () => {
         onTouchActivity();
+        if (link.type === 'quiz') {
+          store.putMeta({ lastQuizOpenedAt: formatLocalISO(new Date()) }).catch(() => {});
+        }
         showToast(t('session.toastTimerRunning'));
       });
       linksWrap.appendChild(a);
@@ -782,40 +770,16 @@ export function renderSessionScreen(
       }
       linksArea.appendChild(linksWrap);
     }
-    if (hasUnresolvedUnitLinks && onOpenSettings) {
-      const partialBtn = document.createElement('button');
-      partialBtn.type = 'button';
-      partialBtn.className = 'session-settings-link pressable';
-      partialBtn.textContent = t('session.linksPartialHint');
-      partialBtn.addEventListener('click', () => {
-        onTouchActivity();
-        onOpenSettings();
-      });
-      linksArea.appendChild(partialBtn);
-    }
-  } else if (sessionCtx.targetType === 'unit' || sessionCtx.targetType === 'minline') {
-    const emptyBox = document.createElement('div');
-    emptyBox.className = 'session-links-empty';
-    const hint = document.createElement('p');
-    hint.className = 'session-links-hint';
-    hint.textContent =
-      sessionCtx.targetType === 'unit'
-        ? t('session.linksUnsetUnitHint')
-        : t('session.linksUnsetMinLineHint');
-    emptyBox.appendChild(hint);
-
-    if (onOpenSettings) {
-      const settingsBtn = document.createElement('button');
-      settingsBtn.type = 'button';
-      settingsBtn.className = 'btn btn-ghost btn-sm pressable session-links-settings-btn';
-      settingsBtn.textContent = t('session.linksOpenSettings');
-      settingsBtn.addEventListener('click', () => {
-        onTouchActivity();
-        onOpenSettings();
-      });
-      emptyBox.appendChild(settingsBtn);
-    }
-    linksArea.appendChild(emptyBox);
+  } else if ((sessionCtx.targetType === 'unit' || sessionCtx.targetType === 'minline') && onOpenSettings) {
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.className = 'text-link-btn pressable session-settings-link';
+    settingsBtn.textContent = '教材リンクを設定 ›';
+    settingsBtn.addEventListener('click', () => {
+      onTouchActivity();
+      onOpenSettings();
+    });
+    linksArea.appendChild(settingsBtn);
   }
 
   if (linksArea.childElementCount > 0) {
@@ -824,7 +788,7 @@ export function renderSessionScreen(
 
   sessionBody.appendChild(center);
 
-  // 3. Controls: Primary row [Pause/Resume (2fr) | End (1fr)] + Discard text link (UX §12 S3-S4)
+  // 3. P2-3 Controls: ONLY Pause (2fr) and End (1fr); NO session-secondary-actions, NO bottom discard/awake
   const controls = document.createElement('div');
   controls.className = 'session-controls';
 
@@ -842,14 +806,6 @@ export function renderSessionScreen(
 
   primaryRow.append(pauseBtn, endBtn);
 
-  const secondaryRow = document.createElement('div');
-  secondaryRow.className = 'session-secondary-actions';
-
-  const discardBtn = document.createElement('button');
-  discardBtn.type = 'button';
-  discardBtn.className = 'session-discard-btn pressable';
-  discardBtn.textContent = t('session.discard');
-
   function getLatestSession() {
     return store.getActiveSession() || activeSession;
   }
@@ -860,15 +816,22 @@ export function renderSessionScreen(
     const ms = computeActiveElapsedMs(cur, nowMs);
     const { text, isLong } = formatElapsed(ms);
     const isPaused = cur.pausedAtMs != null;
+    const elapsedMin = Math.floor(ms / 60000);
 
     elapsedEl.textContent = text;
     elapsedEl.classList.toggle('is-long', isLong);
     elapsedEl.classList.toggle('is-paused', isPaused);
 
-    nowEl.textContent = formatTimeHHMM(new Date(nowMs));
-    statusNote.textContent = isPaused ? t('session.pausedLabel') : '';
+    // P2-2: Show 一時停止中 when paused; else show 目安 N分 ONLY until elapsed reaches estimate
+    if (isPaused) {
+      statusNote.textContent = t('session.pausedLabel');
+    } else if (numericEstMin != null && elapsedMin < numericEstMin) {
+      statusNote.textContent = t('session.estimatedMin', { minutes: numericEstMin });
+    } else {
+      statusNote.textContent = '';
+    }
+
     pauseBtn.textContent = isPaused ? t('session.resume') : t('session.pause');
-    // UX §12 S4: Swap primary/secondary roles while paused
     pauseBtn.classList.toggle('btn-primary', !isPaused);
     pauseBtn.classList.toggle('btn-secondary', isPaused);
     endBtn.classList.toggle('btn-primary', isPaused);
@@ -893,29 +856,10 @@ export function renderSessionScreen(
     });
   });
 
-  discardBtn.addEventListener('click', () => {
-    confirmDiscardActiveSession({
-      store,
-      onDiscarded: handleDiscarded,
-    });
-  });
-
-  // Optional Wake Lock toggle for normal session screen (P2-5)
+  // Wake Lock state (controlled via "…" menu sheet per P2-1)
   let keepAwakeOn = Boolean(settings?.session?.keepScreenAwake);
   let sessionWakeLock = null;
   let sessionDestroyed = false;
-
-  const awakeBtn = document.createElement('button');
-  awakeBtn.type = 'button';
-  awakeBtn.className = `session-awake-toggle pressable${keepAwakeOn ? ' is-on' : ''}`;
-  awakeBtn.setAttribute('aria-pressed', keepAwakeOn ? 'true' : 'false');
-
-  function syncAwakeBtn() {
-    awakeBtn.classList.toggle('is-on', keepAwakeOn);
-    awakeBtn.setAttribute('aria-pressed', keepAwakeOn ? 'true' : 'false');
-    awakeBtn.textContent = keepAwakeOn ? t('session.keepAwakeOn') : t('session.keepAwakeOff');
-  }
-  syncAwakeBtn();
 
   async function requestSessionWakeLock() {
     if (sessionDestroyed || !keepAwakeOn || clockHandle) return;
@@ -947,22 +891,7 @@ export function renderSessionScreen(
     }
   }
 
-  awakeBtn.addEventListener('click', async () => {
-    keepAwakeOn = !keepAwakeOn;
-    syncAwakeBtn();
-    const latestSess = store.snapshot().settings?.session || {};
-    await store.putSettings({
-      session: { ...latestSess, keepScreenAwake: keepAwakeOn },
-    });
-    if (keepAwakeOn) {
-      await requestSessionWakeLock();
-    } else {
-      await releaseSessionWakeLock();
-    }
-  });
-
-  secondaryRow.append(discardBtn);
-  controls.append(primaryRow, secondaryRow, awakeBtn);
+  controls.appendChild(primaryRow);
   sessionBody.appendChild(controls);
   screen.appendChild(sessionBody);
   container.appendChild(screen);
@@ -1062,9 +991,75 @@ export function renderSessionScreen(
     requestSessionWakeLock();
   }
 
-  clockBtn.addEventListener('click', () => {
-    manualExitedInLandscape = false;
-    enterClockMode({ manual: true });
+  moreBtn.addEventListener('click', () => {
+    openSheet({
+      title: 'その他',
+      content: ({ close }) => {
+        const col = document.createElement('div');
+        col.className = 'sheet-actions-col';
+        col.style.gap = '12px';
+
+        // 1. 時計表示にする
+        const clockItemBtn = document.createElement('button');
+        clockItemBtn.type = 'button';
+        clockItemBtn.className = 'btn btn-secondary btn-lg pressable';
+        clockItemBtn.textContent = '時計表示にする';
+        clockItemBtn.addEventListener('click', () => {
+          close('clock');
+          manualExitedInLandscape = false;
+          enterClockMode({ manual: true });
+        });
+        col.appendChild(clockItemBtn);
+
+        // 2. 画面を消さない (switch)
+        const awakeRow = document.createElement('div');
+        awakeRow.className = 'settings-row session-more-switch-row';
+        const awakeLbl = document.createElement('span');
+        awakeLbl.className = 'settings-row-label';
+        awakeLbl.textContent = '画面を消さない';
+        const sw = document.createElement('button');
+        sw.type = 'button';
+        sw.className = `switch-control pressable${keepAwakeOn ? ' is-on' : ''}`;
+        sw.setAttribute('role', 'switch');
+        sw.setAttribute('aria-checked', keepAwakeOn ? 'true' : 'false');
+        sw.setAttribute('aria-label', '画面を消さない');
+        const thumb = document.createElement('span');
+        thumb.className = 'switch-thumb';
+        sw.appendChild(thumb);
+        sw.addEventListener('click', async () => {
+          keepAwakeOn = !keepAwakeOn;
+          sw.classList.toggle('is-on', keepAwakeOn);
+          sw.setAttribute('aria-checked', keepAwakeOn ? 'true' : 'false');
+          const latestSess = store.snapshot().settings?.session || {};
+          await store.putSettings({
+            session: { ...latestSess, keepScreenAwake: keepAwakeOn },
+          });
+          if (keepAwakeOn) {
+            await requestSessionWakeLock();
+          } else {
+            await releaseSessionWakeLock();
+          }
+        });
+        awakeRow.append(awakeLbl, sw);
+        col.appendChild(awakeRow);
+
+        // 3. 記録せずにやめる (red text)
+        const discardLink = document.createElement('button');
+        discardLink.type = 'button';
+        discardLink.className = 'text-link-btn text-link-btn--danger pressable session-more-discard';
+        discardLink.textContent = t('session.discard');
+        discardLink.addEventListener('click', () => {
+          confirmDiscardActiveSession({
+            store,
+            onDiscarded: handleDiscarded,
+            closeParentSheet: close,
+          });
+        });
+        col.appendChild(discardLink);
+
+        return col;
+      },
+    });
   });
 
   function checkAutoClock() {

@@ -7,6 +7,9 @@ import { formatLocalISO } from '../src/domain/daykey.js';
 import {
   computeQuizStatsByUnit,
   computeUnifiedUnitStatus,
+  countMastered,
+  encodeQuizTransferCode,
+  importQuizTransferCode,
   MAX_STORED_QUIZ_ATTEMPTS,
   resolveAttemptUnitId,
   resolveVisualHrefForUnit,
@@ -14,11 +17,15 @@ import {
   sanitizePrivateLinksMap,
   UNIT_VISUAL_PATHS,
 } from '../src/domain/quiz.js';
+import { computeReviewQueue } from '../src/domain/review.js';
 import {
+  computeTodaySections,
   computeWeekDots,
   pickNextAction,
   pickTodaysQuestion,
 } from '../src/domain/today.js';
+import { detectImportPasteKind } from '../src/ui/screens/settings.js';
+import { createMemoryStore } from './helpers/memory-storage.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const samplePack = JSON.parse(
@@ -248,4 +255,155 @@ test('Big3 §2 & §3-4: read-time unit re-lookup (q12/q13 -> fe-a-0401), officia
   assert.equal(cleanPrivate['fe-a-0101'].length, 1);
   assert.equal(cleanPrivate['fe-a-0101'][0].label, '解説書 第1章');
   assert.equal('fe-x-9999' in cleanPrivate, false);
+});
+
+test('Usable1 P0-2: dueToday hero is excluded from list, and overrideKey restores resume item to section', () => {
+  const now = new Date(2026, 11, 28, 10, 0, 0);
+  const todayKey = '2026-12-28';
+
+  // Case (a): dueToday assignment is hero -> must NOT also appear in assignments list
+  const tasks = [
+    { id: 't_due_today', trackId: 'assignment', title: '今日締切レポート', dueOn: todayKey, status: 'open' },
+    { id: 't_other', trackId: 'assignment', title: '来週の課題', dueOn: '2027-01-04', status: 'open' },
+  ];
+  const nextA = pickNextAction({ tasks, pack: samplePack, todayKey, deadlineDayKey: todayKey }, now);
+  assert.equal(nextA.primary.key, 'task:t_due_today');
+  const secA = computeTodaySections({
+    tasks,
+    todos: [],
+    unitProgress: [],
+    pack: samplePack,
+    todayKey,
+    deadlineDayKey: todayKey,
+    heroKey: nextA.primary.key,
+  });
+  assert.ok(!secA.todoAndAssignments.assignments.some((a) => a.ref.id === 't_due_today'));
+  assert.ok(secA.todoAndAssignments.assignments.some((a) => a.ref.id === 't_other'));
+
+  // Case (b): overrideKey swaps away from resume unit -> resume unit returns to exam section
+  const sessions = [
+    {
+      id: 's_prev',
+      trackId: 'exam',
+      ref: { type: 'unit', id: 'fe-a-0101', packId: 'fe-sample' },
+      endedAt: formatLocalISO(new Date(2026, 11, 27, 20, 0, 0)),
+      dayKey: '2026-12-27',
+      nextStep: '例題3の途中',
+      position: 'p.24',
+    },
+  ];
+  const nextB = pickNextAction(
+    {
+      sessions,
+      tasks,
+      pack: samplePack,
+      todayKey,
+      deadlineDayKey: todayKey,
+      overrideKey: 'task:t_due_today',
+    },
+    now
+  );
+  assert.equal(nextB.primary.key, 'task:t_due_today');
+  const secB = computeTodaySections({
+    tasks,
+    todos: [],
+    unitProgress: [],
+    pack: samplePack,
+    todayKey,
+    deadlineDayKey: todayKey,
+    heroKey: nextB.primary.key,
+  });
+  assert.ok(
+    secB.exam.items.some((u) => u.ref.id === 'fe-a-0101'),
+    'Swapped-out resume unit must reappear in exam section'
+  );
+  assert.ok(!secB.todoAndAssignments.assignments.some((a) => a.ref.id === 't_due_today'));
+});
+
+test('Usable1 P4: pickNextAction reasons never contain blaming/forbidden words (期限切れ/未完了/日ぶり/超過)', () => {
+  const now = new Date(2026, 11, 28, 10, 0, 0);
+  const todayKey = '2026-12-28';
+  const forbidden = /(期限切れ|未完了|日ぶり|超過)/;
+
+  const res = pickNextAction(
+    {
+      sessions: [
+        {
+          id: 's_old',
+          trackId: 'exam',
+          ref: { type: 'unit', id: 'fe-a-0101', packId: 'fe-sample' },
+          endedAt: formatLocalISO(new Date(2026, 11, 20, 18, 0, 0)),
+          dayKey: '2026-12-20',
+          nextStep: '問3から',
+        },
+      ],
+      tasks: [
+        {
+          id: 't_past',
+          trackId: 'assignment',
+          title: '過去締切の課題',
+          dueOn: '2026-12-20',
+          status: 'open',
+        },
+      ],
+      unitProgress: [
+        {
+          id: 'fe-sample:fe-a-0102',
+          packId: 'fe-sample',
+          unitId: 'fe-a-0102',
+          status: 'reviewing',
+          review: { stage: 0, dueOn: '2026-12-22' },
+        },
+      ],
+      pack: samplePack,
+      todayKey,
+      deadlineDayKey: todayKey,
+    },
+    now
+  );
+
+  assert.equal(res.isWelcomeBack, true);
+  for (const cand of [res.primary, ...res.candidates, ...res.swapCandidates].filter(Boolean)) {
+    assert.equal(forbidden.test(cand.reason || ''), false, `Forbidden word in reason: ${cand.reason}`);
+    assert.equal(forbidden.test(cand.ctaLabel || ''), false, `Forbidden word in ctaLabel: ${cand.ctaLabel}`);
+  }
+  const pastDueCand = res.candidates.find((c) => c.key === 'task:t_past');
+  assert.equal(pastDueCand.reason, '締切 12/20');
+});
+
+test('Usable2 P0-2, M-6, S-2: countMastered matches despite quiz wrong, review queue aligns, and TQR1 paste auto-detects', async () => {
+  const snap = {
+    unitProgress: [
+      { id: 'fe-sample:fe-a-0101', packId: 'fe-sample', unitId: 'fe-a-0101', status: 'mastered' },
+      { id: 'fe-sample:fe-a-0102', packId: 'fe-sample', unitId: 'fe-a-0102', status: 'learning' },
+    ],
+    quizAttempts: [
+      { id: 'qa_1', q: 'fe-site:1', u: 'fe-a-0101', ok: false, at: '2026-12-27T10:00:00+09:00' },
+    ],
+  };
+
+  // P0-2: Mastered count stays 1 even when quiz has unresolved wrong answer on that unit
+  assert.equal(countMastered(snap, samplePack), 1);
+
+  // M-6: Review queue picks up that unit next day with quiz_wrong reason (shared by Today and Map)
+  const rq = computeReviewQueue(snap.unitProgress, '2026-12-28', samplePack.packId, {
+    quizAttempts: snap.quizAttempts,
+    validUnitIds: new Set(samplePack.units.map((u) => u.id)),
+  });
+  assert.equal(rq.length, 1);
+  assert.equal(rq[0].unitId, 'fe-a-0101');
+  assert.ok(rq[0].reasons.includes('quiz_wrong'));
+
+  // S-2: Unified paste import detects TQR1: vs JSON backup
+  const code = encodeQuizTransferCode([
+    { id: 'tqr_1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T09:00:00+09:00' },
+  ]);
+  assert.equal(detectImportPasteKind(code), 'quiz');
+  assert.equal(detectImportPasteKind('{"schema":"tsuzuku"}'), 'backup');
+  assert.equal(detectImportPasteKind('   '), 'empty');
+
+  const { store } = createMemoryStore();
+  await store.init();
+  const imp = await importQuizTransferCode(store, samplePack, code);
+  assert.equal(imp.added, 1);
 });

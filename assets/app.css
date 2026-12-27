@@ -4589,6 +4589,442 @@ dialog.alert-dialog::backdrop {
   border-bottom: 1px solid var(--line);
 }
 
-.record-mastered-list li:last-child {
+/* =========================================================================
+   Usable1 & Usable2 UI Polish (2026-12-28)
+   ========================================================================= */
+
+/* Today Hero: 4 clean rows (reason / title / 前回ここまで / CTA + 別のにする) */
+.hero-next-kicker {
+  font-size: 13px;
+  line-height: 1.3;
+  color: var(--ink-3);
+  font-weight: 500;
+}
+
+.hero-next-title {
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.hero-next-memo {
+  font-size: 15px;
+  color: var(--ink-2);
+}
+
+/* Today unified 3-part row: round icon-only ▶ button (36px visual inside 44px hit target) */
+.action-play-circle {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.action-play-circle-inner {
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 80ms ease, color 80ms ease, border-color 80ms ease;
+}
+
+.action-play-circle:active .action-play-circle-inner,
+.action-play-circle.is-pressed .action-play-circle-inner {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+
+.row-subtitle-muted {
+  color: var(--ink-3);
+}
+
+.section-quick-add {
+  min-height: 44px;
+  padding: 0 var(--s-2);
+  font-size: var(--text-subhead);
+  color: var(--ink-2);
+}
+
+.daily-q-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: 10px;
+  margin-right: 10px;
+  border-radius: 999px;
+  border: 1.5px solid var(--line-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.daily-q-row-link {
+  text-decoration: none;
+  justify-content: space-between;
+}
+
+.action-row-chev {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding-right: 4px;
+}
+
+.carryover-sheet-item {
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-subhead);
+  color: var(--ink);
+}
+
+.carryover-sheet-item:last-child {
   border-bottom: 0;
+}
+
+.today-minline-list {
+  margin-top: var(--s-2);
+}
+
+.today-done-details {
+  margin-top: var(--s-3);
+}
+
+/* Session redesign (P2 & P3) */
+.session-more-btn {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.session-context-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.session-first-unit-note {
+  margin: var(--s-2) 0 0;
+  font-size: var(--text-subhead);
+  color: var(--ink-3);
+}
+
+.session-more-switch-row {
+  padding: 8px 4px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.session-more-discard,
+.stale-discard-link {
+  align-self: center;
+  min-height: 44px;
+}
+
+.reflect-exam-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+/* Onboarding 1-screen (Usable2 O-1) */
+.onboarding-sublinks {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.onboarding-sublink-sep {
+  color: var(--ink-3);
+}
+
+/* Map redesign (Usable2 M-1..M-6, D-1..D-4) */
+.map-quiz-paste-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 var(--s-3);
+  margin-bottom: var(--s-3);
+  border-radius: var(--r-btn);
+  border: 1.5px solid var(--ink);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.map-compact-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: var(--s-4);
+}
+
+.map-summary-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  line-height: 1.3;
+}
+
+.map-summary-sep {
+  color: var(--ink-3);
+}
+
+.map-review-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 0 6px;
+  border-radius: var(--r-chip);
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.map-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--ink-3);
+}
+
+.map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.map-legend-swatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid var(--line-strong);
+  display: inline-block;
+}
+
+.map-legend-swatch--untouched {
+  background: var(--surface);
+}
+
+.map-legend-swatch--learning {
+  background: linear-gradient(to top, var(--ink-3) 34%, var(--surface) 34%);
+}
+
+.map-legend-swatch--reviewing {
+  background: linear-gradient(to top, var(--ink-2) 67%, var(--surface) 67%);
+}
+
+.map-legend-swatch--mastered {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.map-legend-swatch--dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink);
+  border: 0;
+}
+
+.map-grid-count {
+  font-size: 12.5px;
+  color: var(--ink-3);
+}
+
+/* M-3: 4-step fill strictly from bottom (0 / 1/3 / 2/3 / full) */
+.map-cell--untouched .map-cell-fill {
+  background: transparent;
+}
+
+.map-cell--learning .map-cell-fill {
+  background: linear-gradient(to top, var(--line) 33.3%, transparent 33.3%);
+}
+
+.map-cell--reviewing {
+  border-color: var(--line-strong);
+  border-width: 1.5px;
+}
+
+.map-cell--reviewing .map-cell-fill {
+  background: linear-gradient(to top, var(--line-strong) 66.6%, transparent 66.6%);
+}
+
+.map-cell--mastered {
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+
+.map-cell--mastered .map-cell-fill {
+  background: var(--ink);
+}
+
+/* M-3: 6px review dot top-right */
+.map-cell-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink);
+  z-index: 2;
+}
+
+.map-cell--mastered .map-cell-dot {
+  background: var(--on-ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+/* M-4: Next-action unit 2px thick border */
+.map-cell.is-next-action {
+  border-color: var(--ink);
+  border-width: 2.5px;
+}
+
+.map-row-review-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ink);
+  display: inline-block;
+}
+
+.map-field-details {
+  margin-top: 6px;
+}
+
+.unit-detail-summary-line {
+  margin: 0;
+  font-size: var(--text-subhead);
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+/* Record redesign (Usable2 R-1..R-5) */
+.record-hero-sub {
+  margin: 0;
+  font-size: var(--text-subhead);
+  color: var(--ink-2);
+}
+
+.record-week-dots {
+  margin: 8px 0 0;
+  border: 0;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+}
+
+.record-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: var(--s-2);
+}
+
+.record-day-title {
+  margin: 0;
+  font-size: var(--text-headline);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.record-day-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.record-copy-preview {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+/* Settings redesign (Usable2 S-1..S-5) */
+.settings-export-meta {
+  margin: 6px 0 0;
+  text-align: center;
+  color: var(--ink-3);
+}
+
+.settings-advanced-details {
+  margin-top: var(--s-3);
+}
+
+.settings-advanced-summary {
+  padding: var(--s-2) var(--s-1);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.settings-private-links-block {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.settings-layout {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+}
+
+@media (min-width: 1024px) {
+  .settings-page {
+    max-width: 1040px;
+  }
+
+  .settings-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--s-6);
+    align-items: start;
+  }
+
+  .settings-advanced-details {
+    margin-top: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-cell.is-status-changed .map-cell-fill {
+    animation: none !important;
+  }
+  .row-check.just-checked,
+  .action-play-circle-inner {
+    animation: none !important;
+    transition: none !important;
+  }
 }

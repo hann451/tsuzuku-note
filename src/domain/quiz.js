@@ -724,6 +724,29 @@ export function resolveWrongQuizHref(unitId, unresolvedWrongIds, settings = {}, 
  * Derives sibling path from pack.defaultLinks.animBase or effective guideBase (https: only).
  */
 export function resolveVisualHrefForUnit(unitId, settings = {}, pack = null) {
+  // Single source of truth: prefer pack unit's explicit visual link when present (usable2 D-5)
+  const unit = pack?.units?.find((u) => u && u.id === unitId) || null;
+  const packVisual = Array.isArray(unit?.links)
+    ? unit.links.find((l) => l && l.type === 'visual' && typeof l.href === 'string')
+    : null;
+  if (packVisual) {
+    const animBase = sanitizeHttpsHref(pack?.defaultLinks?.animBase);
+    let raw = packVisual.href.trim();
+    if (raw.startsWith('{animBase}') && animBase) {
+      raw = `${animBase.replace(/\/+$/, '')}/${raw.slice('{animBase}'.length).replace(/^\/+/, '')}`;
+    }
+    const safe = sanitizeHttpsHref(raw);
+    if (safe) {
+      try {
+        const url = new URL(safe);
+        url.searchParams.set('from', 'note');
+        url.searchParams.set('unit', unitId);
+        return sanitizeHttpsHref(url.href);
+      } catch {
+        return safe;
+      }
+    }
+  }
   const relPath = UNIT_VISUAL_PATHS[unitId];
   if (!relPath) return null;
   const animBase = sanitizeHttpsHref(pack?.defaultLinks?.animBase);
@@ -743,6 +766,28 @@ export function resolveVisualHrefForUnit(unitId, settings = {}, pack = null) {
   } catch {
     return null;
   }
+}
+
+/**
+ * Usable2 P0-2: Single canonical counter for mastered units shared by Map and Record screens.
+ * Progress status ("定着") is determined solely by unitProgress.status === 'mastered'.
+ */
+export function countMastered(snapshot = {}, pack = null) {
+  const unitProgress = Array.isArray(snapshot?.unitProgress) ? snapshot.unitProgress : [];
+  const packId = pack?.packId || null;
+  const validUnitIds =
+    pack && Array.isArray(pack.units) ? new Set(pack.units.map((u) => u.id)) : null;
+
+  const masteredIds = new Set();
+  for (const up of unitProgress) {
+    if (!up || up.deletedAt) continue;
+    if (packId && up.packId !== packId) continue;
+    if (validUnitIds && !validUnitIds.has(up.unitId)) continue;
+    if (up.status === 'mastered') {
+      masteredIds.add(up.unitId);
+    }
+  }
+  return masteredIds.size;
 }
 
 /**
@@ -777,11 +822,11 @@ export function computeUnifiedUnitStatus(progress = null, quizStats = null, { to
     return {
       status: 'reviewing',
       icon: '◎',
-      label: '要復習',
+      label: '復習中',
       mismatchNote:
         wrongCount > 0
           ? `自己評価は定着・クイズで誤答 ${wrongCount}問`
-          : '自己評価は定着・クイズは要復習',
+          : '自己評価は定着・クイズは復習中',
     };
   }
 
@@ -790,7 +835,7 @@ export function computeUnifiedUnitStatus(progress = null, quizStats = null, { to
   }
 
   if (reviewDue || selfStatus === 'reviewing' || wrongCount > 0 || quizStatus === 'needs_review') {
-    return { status: 'reviewing', icon: '◎', label: '要復習', mismatchNote: null };
+    return { status: 'reviewing', icon: '◎', label: '復習中', mismatchNote: null };
   }
 
   if (hasStudy || hasQuiz) {

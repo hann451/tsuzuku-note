@@ -19,6 +19,7 @@ import {
 } from '../../domain/streak.js';
 import {
   computeTodayTotals,
+  computeWeekDots,
   getSessionDurationMin,
   getSessionEffectiveMs,
 } from '../../domain/today.js';
@@ -30,6 +31,39 @@ import { createHeatmap } from '../components/heatmap.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
+
+let selectedRecordDayKey = null;
+
+function openCopyPreviewSheet({ dayKey, markdown }) {
+  openSheet({
+    title: `${formatShortDateJa(dayKey)} の記録をコピー`,
+    content: ({ close }) => {
+      const col = document.createElement('div');
+      col.className = 'sheet-actions-col';
+      col.style.gap = '12px';
+
+      const pre = document.createElement('textarea');
+      pre.className = 'text-input record-copy-preview tabular';
+      pre.readOnly = true;
+      pre.rows = 8;
+      pre.value = markdown;
+      pre.setAttribute('aria-label', 'コピーする内容');
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'btn btn-primary btn-lg pressable';
+      copyBtn.textContent = 'コピー';
+      copyBtn.addEventListener('click', async () => {
+        const ok = await copyTextToClipboard(markdown);
+        close('copied');
+        showToast(ok ? t('record.toastCopied') : t('record.toastCopyFailed'));
+      });
+
+      col.append(pre, copyBtn);
+      return col;
+    },
+  });
+}
 
 async function copyTextToClipboard(text) {
   if (globalThis.navigator?.clipboard?.writeText) {
@@ -423,18 +457,22 @@ function formatCompactHM(totalMinutes) {
 }
 
 /**
- * Render Record tab screen (Design 1-6, 4-2, UX §10).
+ * Render Record tab screen (Usable2 P0-3, R-1..R-5 + Usable1 P0-3 week dots).
  */
 export function renderRecordScreen(
   container,
   { store, pack, onRefresh }
 ) {
   const snap = store.snapshot();
-  const { sessions, tasks, dayLogs, unitProgress = [], activeSession = null, settings } = snap;
+  const { sessions, tasks, dayLogs, activeSession = null, settings } = snap;
   const dayStartHour = settings?.dayStartHour ?? 4;
   const now = new Date();
   const todayKey = getDayKey(now, dayStartHour);
   const calendarDayKey = getCalendarDayKey(now);
+
+  if (!selectedRecordDayKey || selectedRecordDayKey > todayKey) {
+    selectedRecordDayKey = todayKey;
+  }
 
   const totals = computeTodayTotals({ sessions, todayKey, activeSession, nowMs: now.getTime() });
   const weekly = computeWeeklySummary({
@@ -445,7 +483,7 @@ export function renderRecordScreen(
   const streak = computeStreak({ sessions, dayLogs, todayKey });
   const monthDays = computeMonthlyStudyDays({ sessions, dayLogs, todayKey });
 
-  // P1-5: Monthly total minutes (cumulative — never drops to 0 on a rest day)
+  // Cumulative monthly total minutes (never drops to 0 on a rest day)
   const monthPrefix = todayKey.slice(0, 7);
   let monthTotalSec = 0;
   for (const s of sessions || []) {
@@ -462,32 +500,6 @@ export function renderRecordScreen(
       ? (monthRemMin >= 30 ? `${monthHours}.5時間` : `${monthHours}時間`)
       : `${monthTotalMin}分`;
 
-  // Mastered units (newest 5 for P1-5)
-  const unitById = new Map((pack?.units || []).map((u) => [u.id, u]));
-  const masteredUnits = (unitProgress || [])
-    .filter((up) => up && !up.deletedAt && up.status === 'mastered')
-    .slice()
-    .sort((a, b) => {
-      const ta = new Date(a.updatedAt || a.lastStudiedAt || 0).getTime();
-      const tb = new Date(b.updatedAt || b.lastStudiedAt || 0).getTime();
-      return tb - ta;
-    });
-  const totalPackUnits = pack?.units?.length || 55;
-
-  const todaySessions = sessions
-    .filter((s) => s && !s.deletedAt && s.dayKey === todayKey)
-    .slice()
-    .sort((a, b) => {
-      const ta = new Date(a.endedAt || a.startedAt || a.createdAt || 0).getTime();
-      const tb = new Date(b.endedAt || b.startedAt || b.createdAt || 0).getTime();
-      return tb - ta;
-    });
-
-  // Check if today has only <1 min session(s)
-  const todayHasSubMinuteOnly =
-    totals.totalMin === 0 &&
-    todaySessions.some((s) => getSessionEffectiveMs(s) > 0);
-
   // Header
   const header = document.createElement('header');
   header.className = 'screen-header';
@@ -497,69 +509,30 @@ export function renderRecordScreen(
   header.appendChild(h1);
   container.appendChild(header);
 
-  // Responsive 2-column grid at >=600px (Design 4-2)
+  // Responsive 2-column grid at >=600px
   const grid = document.createElement('div');
   grid.className = 'record-grid';
 
   const primaryCol = document.createElement('div');
   primaryCol.className = 'record-primary';
 
-  // 1. P1-5 Cumulative Hero: "今月 N日・H時間" (never drops to 0 on a rest day)
+  // 1. Monthly Hero (P0-3: no today stacked bar; R-1: 1-line 今日·今週; R-2: no mastered card)
   const heroCard = document.createElement('section');
   heroCard.className = 'card record-hero-card';
-
-  const monthLbl = document.createElement('div');
-  monthLbl.className = 'section-title';
-  monthLbl.textContent = '今月の積み上がり';
 
   const bigTotal = document.createElement('div');
   bigTotal.className = 'tabular record-hero-total';
   bigTotal.textContent = `今月 ${monthDays}日・${monthTimeLabel}`;
-
-  // Stacked bar (today's breakdown)
-  const bar = document.createElement('div');
-  bar.className = 'stacked-bar';
-  bar.setAttribute('aria-hidden', 'true');
-  if (totals.totalMin > 0) {
-    for (const trId of ['exam', 'research', 'assignment']) {
-      const m = totals.byTrack[trId] || 0;
-      if (m <= 0) continue;
-      const seg = document.createElement('div');
-      seg.className = `stacked-seg-${trId}`;
-      seg.style.width = `${(m / totals.totalMin) * 100}%`;
-      bar.appendChild(seg);
-    }
-  }
-
-  heroCard.append(monthLbl, bigTotal, bar);
-
-  // Small tiles: 今日 (incl. active) / 今週 / 定着単元
-  const statsGrid = document.createElement('div');
-  statsGrid.className = 'record-stats';
-
-  function addStatTile(label, value) {
-    const tile = document.createElement('div');
-    tile.className = 'stat-tile';
-    const valEl = document.createElement('span');
-    valEl.className = 'stat-tile-value tabular';
-    valEl.textContent = value;
-    const lblEl = document.createElement('span');
-    lblEl.className = 'stat-tile-label';
-    lblEl.textContent = label;
-    tile.append(valEl, lblEl);
-    statsGrid.appendChild(tile);
-  }
+  heroCard.appendChild(bigTotal);
 
   const todayDisplayMin = totals.includesActive ? totals.totalMinWithActive : totals.totalMin;
-  const todayTileVal = todayHasSubMinuteOnly && !totals.includesActive
-    ? t('time.underOneMinute')
-    : formatDurationJa(todayDisplayMin);
-  addStatTile(totals.includesActive ? '今日（計測中）' : '今日', todayTileVal);
-  addStatTile('今週', formatDurationJa(weekly.totalMin));
-  addStatTile('定着単元', `${masteredUnits.length} / ${totalPackUnits}`);
-  heroCard.appendChild(statsGrid);
+  const subStats = document.createElement('p');
+  subStats.className = 'record-hero-sub tabular';
+  const todayLabel = totals.includesActive ? `今日 ${formatDurationJa(todayDisplayMin)}（計測中）` : `今日 ${formatDurationJa(todayDisplayMin)}`;
+  subStats.textContent = `${todayLabel} · 今週 ${formatDurationJa(weekly.totalMin)}`;
+  heroCard.appendChild(subStats);
 
-  // P1-5: Show streak small ONLY when >= 2 days (omit zero-day streak)
+  // Footnote: streak (when >= 2 days) · exam countdown
   const footNotes = [];
   if (streak.streakDays >= 2) {
     footNotes.push(`連続 ${streak.streakDays}日`);
@@ -577,108 +550,121 @@ export function renderRecordScreen(
     heroCard.appendChild(footP);
   }
 
-  primaryCol.appendChild(heroCard);
-
-  // P1-5: Recently mastered units (newest 5: "MM/DD 単元名")
-  if (masteredUnits.length > 0) {
-    const mastCard = document.createElement('section');
-    mastCard.className = 'card record-mastered-card';
-    const mTitle = document.createElement('h2');
-    mTitle.className = 'section-title';
-    mTitle.textContent = '定着した単元';
-    const mList = document.createElement('ul');
-    mList.className = 'record-mastered-list tabular';
-    for (const up of masteredUnits.slice(0, 5)) {
-      const li = document.createElement('li');
-      const iso = up.updatedAt || up.lastStudiedAt;
-      let dateStr = '';
-      if (iso) {
-        const d = new Date(iso);
-        if (!Number.isNaN(d.getTime())) {
-          dateStr = `${d.getMonth() + 1}/${d.getDate()} `;
-        }
-      }
-      const uTitle = unitById.get(up.unitId)?.title || up.unitId;
-      li.textContent = `${dateStr}${uTitle}`;
-      mList.appendChild(li);
+  // Usable1 P0-3: Week 7 dots moved here from Today tab
+  {
+    const weekDots = computeWeekDots({ sessions, dayLogs, todayKey, dayStartHour });
+    const dotsRow = document.createElement('div');
+    dotsRow.className = 'week-dots-row record-week-dots';
+    dotsRow.setAttribute('aria-label', '今週の学習状況');
+    for (const d of weekDots) {
+      const cell = document.createElement('div');
+      cell.className = 'week-dot-cell';
+      const dot = document.createElement('span');
+      dot.className = `week-dot week-dot--${d.state}${d.isToday ? ' is-today' : ''}`;
+      dot.setAttribute(
+        'aria-label',
+        `${d.label}曜日 ${d.state === 'studied' ? '学習済み' : d.state === 'minline' ? '最小ライン' : '未記録'}`
+      );
+      const lbl = document.createElement('span');
+      lbl.className = `week-dot-label${d.isToday ? ' is-today' : ''}`;
+      lbl.textContent = d.label;
+      cell.append(dot, lbl);
+      dotsRow.appendChild(cell);
     }
-    mastCard.append(mTitle, mList);
-    primaryCol.appendChild(mastCard);
+    heroCard.appendChild(dotsRow);
   }
 
-  // 2. Action buttons ABOVE heatmap (UX §10 R5)
-  const actionRow = document.createElement('div');
-  actionRow.className = 'record-actions';
+  primaryCol.appendChild(heroCard);
 
-  const copyBtn = document.createElement('button');
-  copyBtn.type = 'button';
-  copyBtn.className = 'btn btn-secondary pressable';
-  copyBtn.append(
-    createIcon('copy', { size: 18 }),
-    document.createTextNode(t('record.copyMarkdown'))
-  );
-  copyBtn.addEventListener('click', async () => {
-    const md = generateDailyMarkdown({ todayKey, sessions, tasks, pack, settings });
-    const ok = await copyTextToClipboard(md);
-    showToast(ok ? t('record.toastCopied') : t('record.toastCopyFailed'));
-  });
-
-  const manualBtn = document.createElement('button');
-  manualBtn.type = 'button';
-  manualBtn.className = 'btn btn-primary pressable';
-  manualBtn.append(
-    createIcon('plus', { size: 18 }),
-    document.createTextNode(t('record.addManual'))
-  );
-  manualBtn.addEventListener('click', () => {
-    openManualSessionSheet({
-      store,
-      pack,
-      settings,
-      sessions,
-      todayKey,
-      onSaved: onRefresh,
-    });
-  });
-
-  actionRow.append(copyBtn, manualBtn);
-  primaryCol.appendChild(actionRow);
-
-  // 3. Heatmap Card (12 weeks at 390px, 26 weeks at 820px+)
+  // 2. Heatmap Card (R-3: cells are buttons that switch selectedRecordDayKey)
   const hmCard = document.createElement('section');
   hmCard.className = 'card';
-  const heatmapHandle = createHeatmap({ sessions, dayLogs, todayKey });
-  hmCard.appendChild(heatmapHandle.el);
-  primaryCol.appendChild(hmCard);
 
-  // 4. Secondary column: Today's sessions (<details>)
+  // 3. Selected-day session list container (R-4 & R-5)
   const sideCol = document.createElement('div');
   sideCol.className = 'record-side';
 
-  const details = document.createElement('details');
-  details.className = 'collapse-details';
-  if (globalThis.matchMedia?.('(min-width: 600px)')?.matches && todaySessions.length > 0) {
-    details.open = true;
-  }
+  function renderSelectedDayPanel(dayKey) {
+    sideCol.innerHTML = '';
 
-  const summary = document.createElement('summary');
-  summary.className = 'collapse-summary pressable tabular';
-  summary.textContent = t('record.todaySessionsSummary', { count: todaySessions.length });
-  details.appendChild(summary);
+    const daySessions = sessions
+      .filter((s) => s && !s.deletedAt && s.dayKey === dayKey)
+      .slice()
+      .sort((a, b) => {
+        const ta = new Date(a.endedAt || a.startedAt || a.createdAt || 0).getTime();
+        const tb = new Date(b.endedAt || b.startedAt || b.createdAt || 0).getTime();
+        return tb - ta;
+      });
 
-  if (todaySessions.length === 0) {
-    const emptyRow = document.createElement('div');
-    emptyRow.className = 'section-empty-row';
-    const p = document.createElement('p');
-    p.className = 'section-empty-text';
-    p.textContent = t('record.noSessionsToday');
-    emptyRow.appendChild(p);
-    details.appendChild(emptyRow);
-  } else {
+    const dayTotals = computeTodayTotals({
+      sessions,
+      todayKey: dayKey,
+      activeSession: dayKey === todayKey ? activeSession : null,
+      nowMs: now.getTime(),
+    });
+    const dayMin = dayTotals.includesActive ? dayTotals.totalMinWithActive : dayTotals.totalMin;
+
+    const dayDate = parseDayKey(dayKey);
+    const weekday = t('time.weekdays')[dayDate.getDay()];
+    const mdStr = `${dayDate.getMonth() + 1}/${dayDate.getDate()}`;
+    const dayTitleStr =
+      dayKey === todayKey
+        ? `${mdStr}（今日）`
+        : `${mdStr}（${weekday}）`;
+
+    const dayHead = document.createElement('div');
+    dayHead.className = 'record-day-header';
+
+    const dayHeading = document.createElement('h2');
+    dayHeading.className = 'record-day-title tabular';
+    dayHeading.textContent = `${dayTitleStr} ${formatDurationJa(dayMin)}`;
+
+    const dayActions = document.createElement('div');
+    dayActions.className = 'record-day-actions';
+
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'btn btn-secondary btn-sm pressable';
+    addBtn.textContent = '＋記録を足す';
+    addBtn.addEventListener('click', () => {
+      openManualSessionSheet({
+        store,
+        pack,
+        settings,
+        sessions,
+        todayKey: dayKey,
+        onSaved: onRefresh,
+      });
+    });
+
+    const copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn btn-secondary btn-sm pressable';
+    copyBtn.textContent = 'コピー';
+    copyBtn.addEventListener('click', () => {
+      const md = generateDailyMarkdown({ todayKey: dayKey, sessions, tasks, pack, settings });
+      openCopyPreviewSheet({ dayKey, markdown: md });
+    });
+
+    dayActions.append(addBtn, copyBtn);
+    dayHead.append(dayHeading, dayActions);
+    sideCol.appendChild(dayHead);
+
+    if (daySessions.length === 0) {
+      const emptyRow = document.createElement('div');
+      emptyRow.className = 'section-empty-row';
+      const p = document.createElement('p');
+      p.className = 'section-empty-text';
+      p.textContent = dayKey === todayKey ? t('record.noSessionsToday') : 'この日の記録はありません';
+      emptyRow.appendChild(p);
+      sideCol.appendChild(emptyRow);
+      return;
+    }
+
     const ul = document.createElement('ul');
     ul.className = 'row-list';
 
-    for (const s of todaySessions) {
+    for (const s of daySessions) {
       const li = document.createElement('li');
       li.className = 'row-item';
 
@@ -733,19 +719,31 @@ export function renderRecordScreen(
       const openEdit = () =>
         openEditSessionSheet({ session: s, store, pack, settings, onRefresh });
 
-      // Long-press / contextmenu for edit & delete (Design 1-6)
       attachLongPress(btn, openEdit);
-      // Also open edit on keyboard Enter/Space or explicit tap so touch & keyboard both work
       btn.addEventListener('click', openEdit);
 
       li.appendChild(btn);
       ul.appendChild(li);
     }
 
-    details.appendChild(ul);
+    sideCol.appendChild(ul);
   }
 
-  sideCol.appendChild(details);
+  const heatmapHandle = createHeatmap({
+    sessions,
+    dayLogs,
+    todayKey,
+    selectedDayKey: selectedRecordDayKey,
+    onSelectDay: (dayKey) => {
+      selectedRecordDayKey = dayKey;
+      renderSelectedDayPanel(dayKey);
+    },
+  });
+  hmCard.appendChild(heatmapHandle.el);
+  primaryCol.appendChild(hmCard);
+
+  renderSelectedDayPanel(selectedRecordDayKey);
+
   grid.append(primaryCol, sideCol);
   container.appendChild(grid);
 

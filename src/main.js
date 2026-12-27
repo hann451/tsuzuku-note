@@ -295,14 +295,12 @@ function renderRoute(route) {
 
   applyTheme(settings.theme);
 
-  // P0-1: 3-tap Onboarding when empty and not completed
+  // Usable2 O-1/O-2: 1-screen Onboarding when empty and not completed
   if (route !== '/session' && route !== '/dev/kit' && shouldShowOnboarding(snap)) {
     document.body.classList.add('is-fullscreen');
     document.body.classList.remove('has-minibar');
-    const initStep = onboardingOverlayStep || 1;
     const handle = renderOnboardingScreen(appRoot, {
       pack: loadedPack,
-      initialStep: initStep,
       onSelectSample: async () => {
         onboardingOverlayStep = null;
         await seedDemoIfNeeded(store, loadedPack);
@@ -324,6 +322,14 @@ function renderRoute(route) {
             : { type: 'minline', title: 'まずは5分だけ' },
           expandRect,
         });
+      },
+      onChooseFromMap: async () => {
+        onboardingOverlayStep = null;
+        if (store.snapshot().meta?.demoMode) {
+          await clearDemoData(store, { includeTrialSessions: true });
+        }
+        await store.putMeta({ onboardingCompleted: true, demoMode: false, demoCleared: true });
+        navigate('/map');
       },
       onSkipToToday: async ({ examDate }) => {
         onboardingOverlayStep = null;
@@ -532,6 +538,10 @@ async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) 
   try {
     const res = await syncQuizAttemptsFromSameOrigin(store, loadedPack);
     if (res.added > 0) {
+      await store.putMeta({
+        lastQuizOpenedAt: null,
+        lastQuizSyncedAt: formatLocalISO(new Date()),
+      });
       if (rerender) renderCurrentRoute();
       if (announce) {
         showToast(`クイズ ${res.added}問を反映しました`, {

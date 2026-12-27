@@ -53,10 +53,15 @@ export function isValidPackLinkHref(rawHref) {
   const trimmed = rawHref.trim();
   if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
 
-  if (trimmed.startsWith('{guideBase}') || trimmed.startsWith('{quizBase}')) {
+  if (
+    trimmed.startsWith('{guideBase}') ||
+    trimmed.startsWith('{quizBase}') ||
+    trimmed.startsWith('{animBase}')
+  ) {
     const sample = trimmed
       .replaceAll('{guideBase}', 'https://example.invalid')
-      .replaceAll('{quizBase}', 'https://example.invalid');
+      .replaceAll('{quizBase}', 'https://example.invalid')
+      .replaceAll('{animBase}', 'https://example.invalid/');
     if (/\{[a-zA-Z0-9_]+\}/.test(sample)) return false;
     return sanitizeAllowedHref(sample) !== null;
   }
@@ -141,11 +146,16 @@ export function resolveEffectiveLinks(linksSettings = {}, pack = null) {
     sanitizeAllowedHref(userLinks.quizBase) ||
     sanitizeHttpsHref(packDefaults.quizBase) ||
     null;
+  const animBase =
+    sanitizeAllowedHref(userLinks.animBase) ||
+    sanitizeHttpsHref(packDefaults.animBase) ||
+    null;
 
   return {
     ...userLinks,
     guideBase,
     quizBase,
+    animBase,
   };
 }
 
@@ -162,6 +172,7 @@ export function resolveLinkHref(templateHref, linksSettings = {}, pack = null) {
   const placeholders = [
     { token: '{guideBase}', value: effectiveLinks.guideBase },
     { token: '{quizBase}', value: effectiveLinks.quizBase },
+    { token: '{animBase}', value: effectiveLinks.animBase },
   ];
 
   for (const { token, value } of placeholders) {

@@ -65,7 +65,8 @@
           "label": "出題（数値表現と基数変換）",
           "href": "{quizBase}?unit=fe-a-0101"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0102",
@@ -86,7 +87,8 @@
           "label": "出題（論理演算と集合）",
           "href": "{quizBase}?unit=fe-a-0102"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0201",
@@ -107,7 +109,8 @@
           "label": "近い問題を出題（計算量とアルゴリズム基礎）",
           "href": "{quizBase}?unit=fe-a-0201"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-0202",
@@ -128,7 +131,8 @@
           "label": "出題（計算量とアルゴリズム基礎）",
           "href": "{quizBase}?unit=fe-a-0202"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-b-0101",
@@ -149,7 +153,8 @@
           "label": "出題（擬似言語のトレース）",
           "href": "{quizBase}?unit=fe-b-0101"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0103",
@@ -170,7 +175,8 @@
           "label": "出題（確率と統計）",
           "href": "{quizBase}?unit=fe-a-0103"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0104",
@@ -191,7 +197,8 @@
           "label": "第1章（基礎理論）全体から出題",
           "href": "{quizBase}?unit=fe-a-0104"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-b-0102",
@@ -212,7 +219,8 @@
           "label": "出題（配列とループ）",
           "href": "{quizBase}?unit=fe-b-0102"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0301",
@@ -233,7 +241,8 @@
           "label": "出題（CPUと命令実行）",
           "href": "{quizBase}?unit=fe-a-0301"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0302",
@@ -254,7 +263,8 @@
           "label": "出題（キャッシュとメモリ・補助記憶とRAID）",
           "href": "{quizBase}?unit=fe-a-0302"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0303",
@@ -275,7 +285,8 @@
           "label": "近い問題を出題（CPUと命令実行）",
           "href": "{quizBase}?unit=fe-a-0303"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-b-2001",
@@ -296,7 +307,8 @@
           "label": "近い問題を出題（擬似言語のトレース）",
           "href": "{quizBase}?unit=fe-b-2001"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-2001",
@@ -317,7 +329,8 @@
           "label": "第2章（コンピュータシステム）全体から出題",
           "href": "{quizBase}?unit=fe-a-2001"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-2002",
@@ -338,7 +351,8 @@
           "label": "近い問題を出題（システム構成と稼働率）",
           "href": "{quizBase}?unit=fe-a-2002"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-0401",
@@ -359,7 +373,8 @@
           "label": "出題（システム構成と稼働率）",
           "href": "{quizBase}?unit=fe-a-0401"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-b-0103",
@@ -380,7 +395,8 @@
           "label": "出題（リスト・スタック・キュー）",
           "href": "{quizBase}?unit=fe-b-0103"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0402",
@@ -401,7 +417,8 @@
           "label": "近い問題を出題（仮想記憶）",
           "href": "{quizBase}?unit=fe-a-0402"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-2003",
@@ -422,7 +439,8 @@
           "label": "第2章（コンピュータシステム）全体から出題",
           "href": "{quizBase}?unit=fe-a-2003"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-2004",
@@ -443,7 +461,8 @@
           "label": "第1章（基礎理論）全体から出題",
           "href": "{quizBase}?unit=fe-a-2004"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-b-0104",
@@ -464,7 +483,8 @@
           "label": "近い問題を出題（探索・整列・再帰）",
           "href": "{quizBase}?unit=fe-b-0104"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-2005",
@@ -485,7 +505,8 @@
           "label": "出題（攻撃手法）",
           "href": "{quizBase}?unit=fe-a-2005"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0701",
@@ -506,7 +527,8 @@
           "label": "出題（暗号と認証）",
           "href": "{quizBase}?unit=fe-a-0701"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0702",
@@ -527,7 +549,8 @@
           "label": "出題（対策技術とセキュリティ管理）",
           "href": "{quizBase}?unit=fe-a-0702"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-b-0201",
@@ -548,7 +571,8 @@
           "label": "出題（セキュリティ事例）",
           "href": "{quizBase}?unit=fe-b-0201"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0501",
@@ -569,7 +593,8 @@
           "label": "出題（関係モデルと正規化）",
           "href": "{quizBase}?unit=fe-a-0501"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0502",
@@ -590,7 +615,8 @@
           "label": "出題（SQL）",
           "href": "{quizBase}?unit=fe-a-0502"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-2006",
@@ -611,7 +637,8 @@
           "label": "出題（トランザクションと障害回復）",
           "href": "{quizBase}?unit=fe-a-2006"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-b-0105",
@@ -632,7 +659,8 @@
           "label": "出題（探索・整列・再帰）",
           "href": "{quizBase}?unit=fe-b-0105"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0601",
@@ -653,7 +681,8 @@
           "label": "出題（TCP/IPとプロトコル・LANとネットワーク機器・伝送時間の計算）",
           "href": "{quizBase}?unit=fe-a-0601"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0602",
@@ -674,7 +703,8 @@
           "label": "出題（IPアドレスとサブネット・TCP/IPとプロトコル）",
           "href": "{quizBase}?unit=fe-a-0602"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-b-0202",
@@ -695,7 +725,8 @@
           "label": "近い問題を出題（セキュリティ事例）",
           "href": "{quizBase}?unit=fe-b-0202"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-2007",
@@ -716,7 +747,8 @@
           "label": "第1章（基礎理論）全体から出題",
           "href": "{quizBase}?unit=fe-a-2007"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-2008",
@@ -737,7 +769,8 @@
           "label": "第2章（コンピュータシステム）全体から出題",
           "href": "{quizBase}?unit=fe-a-2008"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-b-2002",
@@ -758,7 +791,8 @@
           "label": "科目B（アルゴリズムとセキュリティ）全体から出題",
           "href": "{quizBase}?unit=fe-b-2002"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-0801",
@@ -779,7 +813,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-0801"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-2009",
@@ -800,7 +835,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-2009"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-2010",
@@ -821,7 +857,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-2010"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-b-0106",
@@ -842,7 +879,8 @@
           "label": "科目B（アルゴリズムとセキュリティ）全体から出題",
           "href": "{quizBase}?unit=fe-b-0106"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-0901",
@@ -863,7 +901,8 @@
           "label": "出題（プロジェクトマネジメント）",
           "href": "{quizBase}?unit=fe-a-0901"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0902",
@@ -884,7 +923,8 @@
           "label": "出題（プロジェクトマネジメント）",
           "href": "{quizBase}?unit=fe-a-0902"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-0903",
@@ -905,7 +945,8 @@
           "label": "近い問題を出題（プロジェクトマネジメント）",
           "href": "{quizBase}?unit=fe-a-0903"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-b-2003",
@@ -926,7 +967,8 @@
           "label": "近い問題を出題（セキュリティ事例）",
           "href": "{quizBase}?unit=fe-b-2003"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-1001",
@@ -947,7 +989,8 @@
           "label": "近い問題を出題（サービスマネジメントと監査）",
           "href": "{quizBase}?unit=fe-a-1001"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-2011",
@@ -968,7 +1011,8 @@
           "label": "近い問題を出題（サービスマネジメントと監査）",
           "href": "{quizBase}?unit=fe-a-2011"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-1002",
@@ -989,7 +1033,8 @@
           "label": "近い問題を出題（サービスマネジメントと監査）",
           "href": "{quizBase}?unit=fe-a-1002"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-1003",
@@ -1010,7 +1055,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-1003"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-1301",
@@ -1031,7 +1077,8 @@
           "label": "近い問題を出題（経営戦略とシステム戦略）",
           "href": "{quizBase}?unit=fe-a-1301"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-1302",
@@ -1052,7 +1099,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-1302"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-1201",
@@ -1073,7 +1121,8 @@
           "label": "出題（経営戦略とシステム戦略）",
           "href": "{quizBase}?unit=fe-a-1201"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-2012",
@@ -1094,7 +1143,8 @@
           "label": "近い問題を出題（経営戦略とシステム戦略）",
           "href": "{quizBase}?unit=fe-a-2012"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-1202",
@@ -1115,7 +1165,8 @@
           "label": "近い問題を出題（経営戦略とシステム戦略）",
           "href": "{quizBase}?unit=fe-a-1202"
         }
-      ]
+      ],
+      "quiz": "partial"
     },
     {
       "id": "fe-a-2013",
@@ -1136,7 +1187,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-2013"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-1101",
@@ -1157,7 +1209,8 @@
           "label": "第6章（マネジメント・ストラテジ）全体から出題",
           "href": "{quizBase}?unit=fe-a-1101"
         }
-      ]
+      ],
+      "quiz": "none"
     },
     {
       "id": "fe-a-1102",
@@ -1178,7 +1231,8 @@
           "label": "出題（法務と標準化）",
           "href": "{quizBase}?unit=fe-a-1102"
         }
-      ]
+      ],
+      "quiz": "full"
     },
     {
       "id": "fe-a-2014",
@@ -1199,7 +1253,8 @@
           "label": "近い問題を出題（法務と標準化）",
           "href": "{quizBase}?unit=fe-a-2014"
         }
-      ]
+      ],
+      "quiz": "partial"
     }
   ]
 }

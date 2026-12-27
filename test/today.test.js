@@ -16,8 +16,10 @@ import {
   deferCarryoverItemsToPlan,
   EXAM_SECTION_LIMIT,
   HOME_SCREEN_HINT_COOLDOWN_MS,
+  pickNextAction,
   removeCompletedTodayEntry,
   removeDayLogListId,
+  RESEARCH_SECTION_LIMIT,
   shouldShowHomeScreenHint,
   TODO_VISIBLE_LIMIT,
   undoCarryoverAction,
@@ -320,7 +322,7 @@ test('resolveMapTabLabel: uses pack.tabLabel and falls back to 単元', () => {
   assert.equal(resolveMapTabLabel(null, {}), '単元');
 });
 
-test('computeTodaySections: splits Todo+Assignments (max 5 + overflow), Exam (max 3), Research (all)', () => {
+test('computeTodaySections: splits Todo+Assignments (max 3/3 + overflow), Exam (max 3), Research (max 2)', () => {
   const todayKey = '2026-12-26';
   const tasks = [
     { id: 't_over', trackId: 'assignment', title: '期限切れ課題', dueOn: '2026-12-25', status: 'open', createdAt: '2026-12-20T10:00:00+09:00' },
@@ -355,7 +357,7 @@ test('computeTodaySections: splits Todo+Assignments (max 5 + overflow), Exam (ma
     { id: 'sample-exam:u-3', packId: 'sample-exam', unitId: 'u-3', status: 'reviewing', review: { stage: 1, dueOn: '2026-12-25' } },
   ];
 
-  // Legacy slotQuota {2, 2, 1} must NOT restrict new section limits (5 / 3 / all)
+  // Legacy slotQuota {2, 2, 1} must NOT restrict new section limits (Todo 3 / Assignment 3 / Exam 3 / Research 2)
   const sections = computeTodaySections({
     tasks,
     todos,
@@ -367,20 +369,24 @@ test('computeTodaySections: splits Todo+Assignments (max 5 + overflow), Exam (ma
   });
 
   // Section 1: Todo & Assignments
+  assert.equal(ASSIGNMENT_SECTION_LIMIT, 3);
+  assert.equal(TODO_VISIBLE_LIMIT, 3);
+  assert.equal(EXAM_SECTION_LIMIT, 3);
+  assert.equal(RESEARCH_SECTION_LIMIT, 2);
   assert.equal(sections.todoAndAssignments.assignmentLimit, ASSIGNMENT_SECTION_LIMIT);
-  assert.equal(sections.todoAndAssignments.assignments.length, 5);
+  assert.equal(sections.todoAndAssignments.assignments.length, 3);
   assert.deepEqual(
     sections.todoAndAssignments.assignments.map((i) => i.ref.id),
-    ['t_over', 't_1', 't_2', 't_3', 't_4']
+    ['t_over', 't_1', 't_2']
   );
   assert.equal(sections.todoAndAssignments.assignments[0].badge, 'overdue');
   assert.equal(sections.todoAndAssignments.assignments[1].badge, 'dueToday');
-  assert.equal(sections.todoAndAssignments.otherDeadlineCount, 2);
-  assert.equal(sections.todoAndAssignments.otherAssignmentCount, 3);
+  assert.equal(sections.todoAndAssignments.otherDeadlineCount, 4);
+  assert.equal(sections.todoAndAssignments.otherAssignmentCount, 5);
 
   assert.equal(sections.todoAndAssignments.openTodos.length, 7);
   assert.equal(sections.todoAndAssignments.visibleTodos.length, TODO_VISIBLE_LIMIT);
-  assert.equal(sections.todoAndAssignments.overflowTodos.length, 2);
+  assert.equal(sections.todoAndAssignments.overflowTodos.length, 4);
   assert.equal(sections.todoAndAssignments.visibleTodos[0].id, 'td_7');
   assert.deepEqual(
     sections.todoAndAssignments.completedTodos.map((td) => td.id),
@@ -396,14 +402,15 @@ test('computeTodaySections: splits Todo+Assignments (max 5 + overflow), Exam (ma
   assert.equal(sections.exam.items[0].isReview, true);
   assert.equal(sections.exam.items[1].isReview, false);
 
-  // Section 3: Research (all 3 themes, updatedAt desc, title + nextStep kept separate)
+  // Section 3: Research (capped to RESEARCH_SECTION_LIMIT = 2, updatedAt desc)
+  assert.equal(sections.research.limit, RESEARCH_SECTION_LIMIT);
   assert.deepEqual(
     sections.research.items.map((i) => i.ref.id),
-    ['r_2', 'r_1', 'r_3']
+    ['r_2', 'r_1']
   );
+  assert.equal(sections.research.otherResearchCount, 1);
   assert.equal(sections.research.items[0].title, '研究テーマB');
   assert.equal(sections.research.items[0].nextStep, '先行研究を比較');
-  assert.equal(sections.research.items[2].nextStep, null);
 });
 
 test('computeTodaySections: preserves completedToday stable roster without same-day backfill', () => {
@@ -439,10 +446,10 @@ test('computeTodaySections: preserves completedToday stable roster without same-
     todayKey,
   });
 
-  // 1 completed + 4 open assignments = 5 total; t_6 must NOT backfill today
+  // 1 completed + 2 open assignments = 3 total (ASSIGNMENT_SECTION_LIMIT)
   assert.deepEqual(sections.todoAndAssignments.completedAssignments.map((i) => i.ref.id), ['t_1']);
-  assert.deepEqual(sections.todoAndAssignments.assignments.map((i) => i.ref.id), ['t_2', 't_3', 't_4', 't_5']);
-  assert.equal(sections.todoAndAssignments.otherDeadlineCount, 1);
+  assert.deepEqual(sections.todoAndAssignments.assignments.map((i) => i.ref.id), ['t_2', 't_3']);
+  assert.equal(sections.todoAndAssignments.otherDeadlineCount, 3);
 
   // 1 completed + 2 open units = 3 total; u-4 must NOT backfill today
   assert.deepEqual(sections.exam.completedItems.map((i) => i.ref.id), ['u-1']);
@@ -705,7 +712,7 @@ test('DL-02 & DL-04 & DL-05 & RV-05: urgent overflow boundaries, exclusions, ass
     0
   );
 
-  // DL-05: overdue -> same dueOn sorted by createdAt asc -> noDue last
+  // DL-05: overdue -> same dueOn sorted by createdAt asc -> noDue last (capped at ASSIGNMENT_SECTION_LIMIT=3)
   const sortTasks = [
     { id: 't_nodue', trackId: 'assignment', title: 'なし', dueOn: null, status: 'open', createdAt: '2026-12-20T09:00:00+09:00' },
     { id: 't_same_b', trackId: 'assignment', title: '同日B', dueOn: '2026-12-28', status: 'open', createdAt: '2026-12-25T12:00:00+09:00' },
@@ -722,8 +729,9 @@ test('DL-02 & DL-04 & DL-05 & RV-05: urgent overflow boundaries, exclusions, ass
   });
   assert.deepEqual(
     secSorted.todoAndAssignments.assignments.map((a) => a.ref.id),
-    ['t_over', 't_same_a', 't_same_b', 't_nodue']
+    ['t_over', 't_same_a', 't_same_b']
   );
+  assert.equal(secSorted.todoAndAssignments.otherAssignmentCount, 1);
 
   // RV-05: overdue unitProgress for unit absent from pack does not throw and is omitted
   const secOrphan = computeTodaySections({
