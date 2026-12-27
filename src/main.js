@@ -19,6 +19,7 @@ import { initPressFeedback } from './ui/press.js';
 import { showToast } from './ui/components/toast.js';
 import { renderKitScreen } from './ui/screens/kit.js';
 import { renderMapScreen } from './ui/screens/map.js';
+import { renderOnboardingScreen } from './ui/screens/onboarding.js';
 import { renderPlanScreen, setPlanActiveSegment } from './ui/screens/plan.js';
 import { renderRecordScreen } from './ui/screens/record.js';
 import { openStaleSessionSheet, renderSessionScreen } from './ui/screens/session.js';
@@ -34,6 +35,20 @@ let swRegistration = null;
 let lastRenderedRoute = null;
 let lastRenderedDayKey = null;
 let lastRenderedCalendarDayKey = null;
+let pendingExpandRect = null;
+let onboardingOverlayStep = null;
+
+function shouldShowOnboarding(snap) {
+  if (onboardingOverlayStep != null) return true;
+  const meta = snap?.meta || {};
+  if (meta.onboardingCompleted || meta.demoMode || meta.demoCleared) return false;
+  const hasAnyData =
+    (snap.tasks || []).length > 0 ||
+    (snap.sessions || []).length > 0 ||
+    (snap.unitProgress || []).length > 0 ||
+    (snap.todos || []).length > 0;
+  return !hasAnyData;
+}
 
 function syncThemeColorMeta(theme = 'system') {
   if (typeof document === 'undefined') return;
@@ -193,9 +208,10 @@ async function loadActivePack(settings) {
   return loadedPack;
 }
 
-async function startSession({ trackId, ref, prevPosition = null }) {
+async function startSession({ trackId, ref, prevPosition = null, expandRect = null }) {
   const existing = store.getActiveSession();
   if (existing) {
+    pendingExpandRect = expandRect || null;
     navigate('/session', { transition: true });
     return;
   }
@@ -214,6 +230,7 @@ async function startSession({ trackId, ref, prevPosition = null }) {
     prevPosition: prevPosition || null,
   };
   await store.setActiveSession(activeSession);
+  pendingExpandRect = expandRect || null;
   navigate('/session', { transition: true });
 }
 
@@ -278,14 +295,63 @@ function renderRoute(route) {
 
   applyTheme(settings.theme);
 
+  // P0-1: 3-tap Onboarding when empty and not completed
+  if (route !== '/session' && route !== '/dev/kit' && shouldShowOnboarding(snap)) {
+    document.body.classList.add('is-fullscreen');
+    document.body.classList.remove('has-minibar');
+    const initStep = onboardingOverlayStep || 1;
+    const handle = renderOnboardingScreen(appRoot, {
+      pack: loadedPack,
+      initialStep: initStep,
+      onSelectSample: async () => {
+        onboardingOverlayStep = null;
+        await seedDemoIfNeeded(store, loadedPack);
+        renderCurrentRoute();
+      },
+      onFinishAndStart: async ({ examDate, unit, expandRect }) => {
+        onboardingOverlayStep = null;
+        if (store.snapshot().meta?.demoMode) {
+          await clearDemoData(store, { includeTrialSessions: true });
+        }
+        if (examDate !== undefined) {
+          await store.putSettings({ examDate: examDate || null });
+        }
+        await store.putMeta({ onboardingCompleted: true, demoMode: false, demoCleared: true });
+        await startSession({
+          trackId: 'exam',
+          ref: unit
+            ? { type: 'unit', id: unit.id, packId: loadedPack?.packId || 'fe-sample', title: unit.title }
+            : { type: 'minline', title: 'まずは5分だけ' },
+          expandRect,
+        });
+      },
+      onSkipToToday: async ({ examDate }) => {
+        onboardingOverlayStep = null;
+        if (store.snapshot().meta?.demoMode) {
+          await clearDemoData(store, { includeTrialSessions: true });
+        }
+        if (examDate !== undefined) {
+          await store.putSettings({ examDate: examDate || null });
+        }
+        await store.putMeta({ onboardingCompleted: true, demoMode: false, demoCleared: true });
+        renderCurrentRoute();
+      },
+    });
+    currentCleanup = () => handle.destroy();
+    return;
+  }
+
   // Full-screen Session route (no tab bar, no mini-bar)
   if (route === '/session') {
     document.body.classList.add('is-fullscreen');
     document.body.classList.remove('has-minibar');
+    const expandRect = pendingExpandRect;
+    pendingExpandRect = null;
     const handle = renderSessionScreen(appRoot, {
       store,
       pack: loadedPack,
       isEntering: isRouteChanged,
+      expandRect,
       onMinimize: () => navigate('/today'),
       onOpenSettings: () => navigate('/settings'),
       onTogglePause: () => toggleActiveSessionPause({ rerender: false }),
@@ -343,6 +409,10 @@ function renderRoute(route) {
       onOpenPlanSegment: (seg) => {
         setPlanActiveSegment(seg);
         navigate('/plan');
+      },
+      onStartOwnFromDemo: () => {
+        onboardingOverlayStep = 2;
+        renderCurrentRoute();
       },
       onClearDemo: async ({ includeTrialSessions = true } = {}) => {
         const receipt = await clearDemoData(store, { includeTrialSessions });
@@ -457,12 +527,19 @@ function checkGlobalStaleSession() {
   });
 }
 
-async function syncExternalQuizLogs({ rerender = false } = {}) {
+async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) {
   if (!loadedPack) return;
   try {
     const res = await syncQuizAttemptsFromSameOrigin(store, loadedPack);
-    if (rerender && res.added > 0) {
-      renderCurrentRoute();
+    if (res.added > 0) {
+      if (rerender) renderCurrentRoute();
+      if (announce) {
+        showToast(`クイズ ${res.added}問を反映しました`, {
+          actionLabel: '見る',
+          durationMs: 5000,
+          onAction: () => navigate('/map'),
+        });
+      }
     }
   } catch (err) {
     console.warn('Quiz log sync skipped:', err);
@@ -487,8 +564,18 @@ function kickDeadlineSync(reason) {
 
 function handleAppVisible() {
   if (document.visibilityState !== 'visible') return;
-  syncExternalQuizLogs({ rerender: true });
+  syncExternalQuizLogs({ rerender: true, announce: true });
   const snap = store.snapshot();
+  // P0-4d: If returning while a session is running, open Session directly instead of minibar
+  if (
+    snap.activeSession &&
+    router &&
+    router.getCurrent() !== '/session' &&
+    !document.querySelector('dialog[open]:not(.is-closing)')
+  ) {
+    navigate('/session');
+    return;
+  }
   if (
     snap.settings?.deadlineSync?.url &&
     shouldAutoSyncOnVisible(snap.meta?.deadlineSync, Date.now())
@@ -521,16 +608,35 @@ async function bootstrap() {
   await loadActivePack(settings);
 
   // Sync same-origin quiz logs (read-only) before initial render
-  await syncExternalQuizLogs({ rerender: false });
+  const initialSync = loadedPack
+    ? await syncQuizAttemptsFromSameOrigin(store, loadedPack).catch(() => ({ added: 0 }))
+    : { added: 0 };
 
-  // Seed fictional demo data on very first launch
-  await seedDemoIfNeeded(store, loadedPack);
+  // Support explicit ?demo=1 preview URL; otherwise empty first launch shows P0-1 onboarding
+  const urlParams = new URLSearchParams(window.location.search || '');
+  if (urlParams.get('demo') === '1') {
+    await seedDemoIfNeeded(store, loadedPack);
+  }
 
   router = createRouter((route) => {
     tryAutoApplyWaitingSw();
     renderRoute(route);
   });
   router.start();
+
+  // P0-4d: If opening back into the app while a session is active, go straight to /session
+  if (store.getActiveSession() && router.getCurrent() !== '/session') {
+    navigate('/session');
+  }
+
+  // P0-3d: Notify when startup synced new quiz answers
+  if (initialSync && initialSync.added > 0) {
+    showToast(`クイズ ${initialSync.added}問を反映しました`, {
+      actionLabel: '見る',
+      durationMs: 5000,
+      onAction: () => navigate('/map'),
+    });
+  }
 
   // Global stale session check on startup and whenever returning to foreground (Design 1-2)
   checkGlobalStaleSession();

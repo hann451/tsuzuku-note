@@ -4043,7 +4043,552 @@ dialog.alert-dialog::backdrop {
   .row-check-btn.just-checked .row-check-circle,
   .collapse-details[open] > :not(summary),
   .shell-main.is-entering > *,
-  .session-screen.is-entering {
+  .session-screen.is-entering,
+  .map-cell.is-status-changed .map-cell-fill {
     animation: none;
   }
+}
+
+/* ==========================================================================
+   Big1 UX Improvements (P0/P1/P2): Onboarding, Week 7-Dots, Hero Next Card,
+   Today's 1 Question, 55-Cell Unit Map Grid, M-grow Banner, Record Mastered
+   ========================================================================== */
+
+/* P0-1: Onboarding 3-tap screen */
+.onboarding-screen {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  background: var(--bg);
+}
+
+.onboarding-card {
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  padding: 28px 20px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.onboarding-dots {
+  display: flex;
+  gap: 6px;
+}
+
+.onboarding-dot {
+  width: 24px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.onboarding-dot.is-active,
+.onboarding-dot.is-done {
+  background: var(--ink);
+}
+
+.onboarding-kicker {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-3);
+}
+
+.onboarding-title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.onboarding-sub {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.onboarding-cta {
+  width: 100%;
+}
+
+.onboarding-sublink {
+  align-self: center;
+  min-height: 44px;
+  font-size: 14px;
+}
+
+.onboarding-unit-card {
+  background: var(--bg);
+  border: 1.5px solid var(--line-strong);
+  border-radius: var(--r-card);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-unit-meta {
+  font-size: 13px;
+  color: var(--ink-2);
+  font-weight: 600;
+}
+
+.onboarding-unit-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Demo banner updated actions */
+.demo-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.demo-banner-btn--primary {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+}
+
+.carryover-btn--default {
+  border-color: var(--ink);
+  font-weight: 700;
+}
+
+/* P1-1: Week 7 dots (Mon-Sun) */
+.week-dots-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  margin: 8px 0 12px;
+  padding: 8px 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+}
+
+.week-dot-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.week-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  background: transparent;
+  display: inline-block;
+}
+
+.week-dot--studied {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.week-dot--minline {
+  background: linear-gradient(90deg, var(--ink) 50%, transparent 50%);
+  border-color: var(--ink);
+}
+
+.week-dot.is-today {
+  border-width: 2.5px;
+  border-color: var(--ink);
+  width: 16px;
+  height: 16px;
+}
+
+.week-dot-label {
+  font-size: 11px;
+  color: var(--ink-3);
+  line-height: 1;
+}
+
+.week-dot-label.is-today {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* P0-2: Hero "次の一手" card */
+.today-hero-wrap {
+  margin-bottom: 16px;
+}
+
+.hero-next-card {
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: var(--r-card);
+  padding: 16px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hero-next-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hero-next-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.hero-next-title {
+  margin: 0;
+  font-size: 19px;
+  line-height: 1.35;
+  font-weight: 700;
+  color: var(--ink);
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.hero-next-reason {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-2);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.hero-next-memo {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2);
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hero-next-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.hero-next-cta {
+  width: 100%;
+}
+
+.hero-next-subrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.hero-visual-btn {
+  text-decoration: none;
+}
+
+.hero-swap-btn {
+  margin-left: auto;
+  min-height: 44px;
+  font-size: 13.5px;
+}
+
+/* P1-1: Today's 1 Question */
+.daily-q-card {
+  margin-top: 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-btn);
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.daily-q-card.is-done {
+  background: var(--bg);
+  padding: 8px 12px;
+}
+
+.daily-q-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.daily-q-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-3);
+}
+
+.daily-q-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daily-q-done {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+/* P1-3: Unit Map 55-cell visual grid & 4-tone stacked bar */
+.map-summary-prefix {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.map-stacked-bar {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--line);
+  margin-top: 10px;
+}
+
+.map-stacked-seg--mastered {
+  background: var(--ink);
+}
+
+.map-stacked-seg--reviewing {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--ink-2),
+    var(--ink-2) 3px,
+    var(--surface) 3px,
+    var(--surface) 6px
+  );
+}
+
+.map-stacked-seg--learning {
+  background: var(--ink-3);
+}
+
+.map-stacked-seg--untouched {
+  background: var(--line);
+}
+
+.map-grid-section {
+  margin-bottom: 14px;
+}
+
+.map-grid-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.map-grid-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.map-cell-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(44px, 1fr));
+  gap: 6px;
+}
+
+@media (min-width: 1180px) {
+  .map-cell-grid {
+    grid-template-columns: repeat(12, minmax(44px, 1fr));
+  }
+}
+
+.map-cell {
+  position: relative;
+  min-width: 44px;
+  min-height: 44px;
+  aspect-ratio: 1 / 1;
+  border-radius: 10px;
+  border: 1.5px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+  padding: 0;
+}
+
+.map-cell:focus-visible {
+  outline: 2.5px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.map-cell.is-selected {
+  box-shadow: 0 0 0 2px var(--ink);
+}
+
+.map-cell-fill {
+  position: absolute;
+  inset: 0;
+  transform-origin: bottom;
+  z-index: 0;
+}
+
+.map-cell--untouched .map-cell-fill {
+  background: transparent;
+}
+
+.map-cell--learning .map-cell-fill {
+  background: linear-gradient(to top, var(--line-strong) 50%, transparent 50%);
+}
+
+.map-cell--reviewing {
+  border-color: var(--ink);
+  border-width: 2px;
+}
+
+.map-cell--reviewing .map-cell-fill {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--surface-press),
+    var(--surface-press) 4px,
+    var(--surface) 4px,
+    var(--surface) 8px
+  );
+}
+
+.map-cell--mastered {
+  border-color: var(--ink);
+  color: var(--on-ink);
+}
+
+.map-cell--mastered .map-cell-fill {
+  background: var(--ink);
+}
+
+.map-cell.is-status-changed .map-cell-fill {
+  animation: m-fill-rise 400ms cubic-bezier(0.2, 0.8, 0.2, 1) 1;
+}
+
+.map-cell-num {
+  position: relative;
+  z-index: 1;
+}
+
+.map-cell-anim {
+  position: absolute;
+  right: 3px;
+  bottom: 2px;
+  z-index: 1;
+  font-size: 9px;
+  line-height: 1;
+  opacity: 0.85;
+}
+
+.quiz-mismatch-note {
+  padding: 10px 12px;
+  border-radius: var(--r-btn);
+  border: 1.5px solid var(--ink);
+  background: var(--bg);
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* P1-4: Session completion M-grow 1.2s overlay */
+.session-grow-banner {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--tabbar-h) + 20px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  width: min(358px, calc(100vw - 32px));
+  z-index: 90;
+  background: var(--ink);
+  color: var(--on-ink);
+  border-radius: var(--r-card);
+  padding: 14px 16px;
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: opacity 180ms ease;
+}
+
+.session-grow-banner.is-leaving {
+  opacity: 0;
+}
+
+.session-grow-head {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.session-grow-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.session-grow-fill {
+  height: 100%;
+  background: var(--on-ink);
+  border-radius: 999px;
+  transition: width 600ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.session-grow-status {
+  font-size: 13px;
+  opacity: 0.9;
+}
+
+/* P1-5: Recently mastered units card */
+.record-mastered-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.record-mastered-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14.5px;
+  color: var(--ink);
+}
+
+.record-mastered-list li {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.record-mastered-list li:last-child {
+  border-bottom: 0;
 }

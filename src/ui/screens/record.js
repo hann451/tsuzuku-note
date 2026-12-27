@@ -1,9 +1,12 @@
 import { resolveTrackLabel } from '../../content/loader.js';
 import {
+  diffDays,
   formatDurationJa,
   formatLocalISO,
   formatSessionDurationJa,
+  formatShortDateJa,
   formatTimeHHMM,
+  getCalendarDayKey,
   getDayKey,
   parseDayKey,
 } from '../../domain/daykey.js';
@@ -427,11 +430,13 @@ export function renderRecordScreen(
   { store, pack, onRefresh }
 ) {
   const snap = store.snapshot();
-  const { sessions, tasks, dayLogs, settings } = snap;
+  const { sessions, tasks, dayLogs, unitProgress = [], activeSession = null, settings } = snap;
   const dayStartHour = settings?.dayStartHour ?? 4;
-  const todayKey = getDayKey(new Date(), dayStartHour);
+  const now = new Date();
+  const todayKey = getDayKey(now, dayStartHour);
+  const calendarDayKey = getCalendarDayKey(now);
 
-  const totals = computeTodayTotals({ sessions, todayKey });
+  const totals = computeTodayTotals({ sessions, todayKey, activeSession, nowMs: now.getTime() });
   const weekly = computeWeeklySummary({
     sessions,
     todayKey,
@@ -439,6 +444,35 @@ export function renderRecordScreen(
   });
   const streak = computeStreak({ sessions, dayLogs, todayKey });
   const monthDays = computeMonthlyStudyDays({ sessions, dayLogs, todayKey });
+
+  // P1-5: Monthly total minutes (cumulative — never drops to 0 on a rest day)
+  const monthPrefix = todayKey.slice(0, 7);
+  let monthTotalSec = 0;
+  for (const s of sessions || []) {
+    if (!s || s.deletedAt) continue;
+    if (s.dayKey && s.dayKey.startsWith(monthPrefix)) {
+      monthTotalSec += Math.floor(getSessionEffectiveMs(s) / 1000);
+    }
+  }
+  const monthTotalMin = Math.floor(monthTotalSec / 60);
+  const monthHours = Math.floor(monthTotalMin / 60);
+  const monthRemMin = monthTotalMin % 60;
+  const monthTimeLabel =
+    monthHours > 0
+      ? (monthRemMin >= 30 ? `${monthHours}.5時間` : `${monthHours}時間`)
+      : `${monthTotalMin}分`;
+
+  // Mastered units (newest 5 for P1-5)
+  const unitById = new Map((pack?.units || []).map((u) => [u.id, u]));
+  const masteredUnits = (unitProgress || [])
+    .filter((up) => up && !up.deletedAt && up.status === 'mastered')
+    .slice()
+    .sort((a, b) => {
+      const ta = new Date(a.updatedAt || a.lastStudiedAt || 0).getTime();
+      const tb = new Date(b.updatedAt || b.lastStudiedAt || 0).getTime();
+      return tb - ta;
+    });
+  const totalPackUnits = pack?.units?.length || 55;
 
   const todaySessions = sessions
     .filter((s) => s && !s.deletedAt && s.dayKey === todayKey)
@@ -470,21 +504,19 @@ export function renderRecordScreen(
   const primaryCol = document.createElement('div');
   primaryCol.className = 'record-primary';
 
-  // 1. Today's Total (Hero) + Stacked Bar + Non-zero Legend + Stat Tiles (UX §10 R1-R4)
+  // 1. P1-5 Cumulative Hero: "今月 N日・H時間" (never drops to 0 on a rest day)
   const heroCard = document.createElement('section');
   heroCard.className = 'card record-hero-card';
 
-  const todayLbl = document.createElement('div');
-  todayLbl.className = 'section-title';
-  todayLbl.textContent = t('record.todayHeading');
+  const monthLbl = document.createElement('div');
+  monthLbl.className = 'section-title';
+  monthLbl.textContent = '今月の積み上がり';
 
   const bigTotal = document.createElement('div');
   bigTotal.className = 'tabular record-hero-total';
-  bigTotal.textContent = todayHasSubMinuteOnly
-    ? t('time.underOneMinute')
-    : formatDurationJa(totals.totalMin);
+  bigTotal.textContent = `今月 ${monthDays}日・${monthTimeLabel}`;
 
-  // Stacked bar (8px, radius 4)
+  // Stacked bar (today's breakdown)
   const bar = document.createElement('div');
   bar.className = 'stacked-bar';
   bar.setAttribute('aria-hidden', 'true');
@@ -499,30 +531,9 @@ export function renderRecordScreen(
     }
   }
 
-  heroCard.append(todayLbl, bigTotal, bar);
+  heroCard.append(monthLbl, bigTotal, bar);
 
-  // Text legend: omit 0-minute tracks; omit entire legend if all are 0 (UX §10 R2)
-  const nonZeroTracks = ['exam', 'research', 'assignment'].filter(
-    (trId) => (totals.byTrack[trId] || 0) > 0
-  );
-  if (nonZeroTracks.length > 0) {
-    const legend = document.createElement('div');
-    legend.className = 'summary-legend';
-    for (const trId of nonZeroTracks) {
-      const item = document.createElement('span');
-      item.className = 'legend-item';
-      item.append(
-        createTrackShape(trId),
-        document.createTextNode(
-          `${resolveTrackLabel(trId, settings, pack)} ${formatDurationJa(totals.byTrack[trId])}`
-        )
-      );
-      legend.appendChild(item);
-    }
-    heroCard.appendChild(legend);
-  }
-
-  // Stat tiles: Streak, Month, optional Week target (UX §10 R3-R4)
+  // Small tiles: 今日 (incl. active) / 今週 / 定着単元
   const statsGrid = document.createElement('div');
   statsGrid.className = 'record-stats';
 
@@ -539,27 +550,61 @@ export function renderRecordScreen(
     statsGrid.appendChild(tile);
   }
 
-  addStatTile(
-    t('record.statStreak'),
-    streak.streakDays === 0 ? '—' : t('record.statDays', { days: streak.streakDays })
-  );
-  addStatTile(t('record.statMonth'), t('record.statDays', { days: monthDays }));
-  if (weekly.hasTarget) {
-    addStatTile(
-      t('record.statWeek'),
-      `${formatCompactHM(weekly.totalMin)} / ${formatCompactHM(weekly.targetTotalMin)}`
-    );
-  }
+  const todayDisplayMin = totals.includesActive ? totals.totalMinWithActive : totals.totalMin;
+  const todayTileVal = todayHasSubMinuteOnly && !totals.includesActive
+    ? t('time.underOneMinute')
+    : formatDurationJa(todayDisplayMin);
+  addStatTile(totals.includesActive ? '今日（計測中）' : '今日', todayTileVal);
+  addStatTile('今週', formatDurationJa(weekly.totalMin));
+  addStatTile('定着単元', `${masteredUnits.length} / ${totalPackUnits}`);
   heroCard.appendChild(statsGrid);
 
-  if (streak.minLineDays > 0) {
-    const minNote = document.createElement('p');
-    minNote.className = 't-footnote tabular';
-    minNote.textContent = t('record.statMinLineNote', { days: streak.minLineDays });
-    heroCard.appendChild(minNote);
+  // P1-5: Show streak small ONLY when >= 2 days (omit zero-day streak)
+  const footNotes = [];
+  if (streak.streakDays >= 2) {
+    footNotes.push(`連続 ${streak.streakDays}日`);
+  }
+  if (settings?.examDate) {
+    const daysLeft = diffDays(calendarDayKey, settings.examDate);
+    if (daysLeft >= 0) {
+      footNotes.push(`試験まで ${daysLeft}日`);
+    }
+  }
+  if (footNotes.length > 0) {
+    const footP = document.createElement('p');
+    footP.className = 't-footnote tabular';
+    footP.textContent = footNotes.join(' · ');
+    heroCard.appendChild(footP);
   }
 
   primaryCol.appendChild(heroCard);
+
+  // P1-5: Recently mastered units (newest 5: "MM/DD 単元名")
+  if (masteredUnits.length > 0) {
+    const mastCard = document.createElement('section');
+    mastCard.className = 'card record-mastered-card';
+    const mTitle = document.createElement('h2');
+    mTitle.className = 'section-title';
+    mTitle.textContent = '定着した単元';
+    const mList = document.createElement('ul');
+    mList.className = 'record-mastered-list tabular';
+    for (const up of masteredUnits.slice(0, 5)) {
+      const li = document.createElement('li');
+      const iso = up.updatedAt || up.lastStudiedAt;
+      let dateStr = '';
+      if (iso) {
+        const d = new Date(iso);
+        if (!Number.isNaN(d.getTime())) {
+          dateStr = `${d.getMonth() + 1}/${d.getDate()} `;
+        }
+      }
+      const uTitle = unitById.get(up.unitId)?.title || up.unitId;
+      li.textContent = `${dateStr}${uTitle}`;
+      mList.appendChild(li);
+    }
+    mastCard.append(mTitle, mList);
+    primaryCol.appendChild(mastCard);
+  }
 
   // 2. Action buttons ABOVE heatmap (UX §10 R5)
   const actionRow = document.createElement('div');

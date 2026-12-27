@@ -1,4 +1,5 @@
 import {
+  resolveEffectiveLinks,
   resolveMapTabLabel,
   resolveSessionLinks,
   resolveTrackLabel,
@@ -21,7 +22,11 @@ import { summarizeDemoData } from '../../domain/demo.js';
 import { formatDueTimeForTask } from '../../domain/deadline-sync.js';
 import { createId } from '../../domain/id.js';
 import { prepareExportPackage, runPreparedExport } from '../../domain/export.js';
-import { countQuizAttemptsOnDay, MIN_LINE_QUIZ_THRESHOLD } from '../../domain/quiz.js';
+import {
+  countQuizAttemptsOnDay,
+  MIN_LINE_QUIZ_THRESHOLD,
+  resolveVisualHrefForUnit,
+} from '../../domain/quiz.js';
 import { applyReviewRating } from '../../domain/review.js';
 import {
   countUnexportedSessions,
@@ -35,7 +40,10 @@ import {
   computeResumeCard,
   computeTodaySections,
   computeTodayTotals,
+  computeWeekDots,
   deferCarryoverItemsToPlan,
+  pickNextAction,
+  pickTodaysQuestion,
   removeCompletedTodayEntry,
   removeDayLogListId,
   setDayLogMinLineDone,
@@ -51,6 +59,22 @@ import { openQuizImportSheet } from '../components/quiz-import.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
+
+let heroOverrideKey = null;
+
+function appendTodayBackParams(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return rawUrl;
+    u.searchParams.set('from', 'note');
+    if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
+      u.searchParams.set('back', window.location.href);
+    }
+    return u.href;
+  } catch {
+    return rawUrl;
+  }
+}
 
 function isStandaloneMode() {
   return Boolean(
@@ -856,6 +880,7 @@ export function renderTodayScreen(
     onStartSession,
     onNavigate,
     onOpenPlanSegment = null,
+    onStartOwnFromDemo = null,
     onClearDemo,
     onRefresh,
   }
@@ -1113,13 +1138,23 @@ export function renderTodayScreen(
     }
   }
 
-  // Demo banner (when in first-run demo mode)
+  // Demo banner (P0-1b: primary CTA "自分で始める" -> onboarding step 2)
   if (meta?.demoMode) {
     const banner = document.createElement('div');
     banner.className = 'demo-banner';
     const bText = document.createElement('span');
     bText.className = 'demo-banner-text';
     bText.textContent = t('today.demoBanner');
+    const bActions = document.createElement('div');
+    bActions.className = 'demo-banner-actions';
+    if (onStartOwnFromDemo) {
+      const ownBtn = document.createElement('button');
+      ownBtn.type = 'button';
+      ownBtn.className = 'demo-banner-btn demo-banner-btn--primary pressable';
+      ownBtn.textContent = '自分で始める';
+      ownBtn.addEventListener('click', () => onStartOwnFromDemo());
+      bActions.appendChild(ownBtn);
+    }
     const bBtn = document.createElement('button');
     bBtn.type = 'button';
     bBtn.className = 'demo-banner-btn pressable';
@@ -1130,12 +1165,15 @@ export function renderTodayScreen(
         onConfirm: onClearDemo,
       });
     });
-    banner.append(bText, bBtn);
+    bActions.appendChild(bBtn);
+    banner.append(bText, bActions);
     container.appendChild(banner);
   }
 
-  // Persistent iOS Safari "Add to Home Screen" warning (shown regardless of demoMode, 7-day snooze on dismiss, P0-3)
+  // P0-1c: Show iOS Safari "Add to Home Screen" 1-line notice only AFTER first session finishes
+  const hasFinishedSession = sessions.some((s) => s && !s.deletedAt && !s.demo);
   if (
+    hasFinishedSession &&
     shouldShowHomeScreenHint({
       isIOS: isIOSBrowser(),
       isStandalone: standalone,
@@ -1148,7 +1186,7 @@ export function renderTodayScreen(
     hsBanner.setAttribute('role', 'status');
     const hsHint = document.createElement('p');
     hsHint.className = 'home-screen-hint t-footnote';
-    hsHint.textContent = t('today.homeScreenHint');
+    hsHint.textContent = 'ホーム画面に追加するとデータが消えにくくなります。';
     const dismissBtn = document.createElement('button');
     dismissBtn.type = 'button';
     dismissBtn.className = 'home-screen-dismiss-btn pressable';
@@ -1234,7 +1272,31 @@ export function renderTodayScreen(
   subline.addEventListener('click', () => onNavigate('/record'));
   container.appendChild(subline);
 
-  // 0. Lightweight Carryover Reset Bar (Swarm guard #2: non-blaming 1-line bar)
+  // P1-1: Week 7 dots (Mon-Sun: filled=studied, half=minline only, thick ring=today, no numbers/x)
+  {
+    const weekDots = computeWeekDots({ sessions, dayLogs, todayKey, dayStartHour });
+    const dotsRow = document.createElement('div');
+    dotsRow.className = 'week-dots-row';
+    dotsRow.setAttribute('aria-label', '今週の学習状況');
+    for (const d of weekDots) {
+      const cell = document.createElement('div');
+      cell.className = 'week-dot-cell';
+      const dot = document.createElement('span');
+      dot.className = `week-dot week-dot--${d.state}${d.isToday ? ' is-today' : ''}`;
+      dot.setAttribute(
+        'aria-label',
+        `${d.label}曜日 ${d.state === 'studied' ? '学習済み' : d.state === 'minline' ? '最小ライン' : '未記録'}`
+      );
+      const lbl = document.createElement('span');
+      lbl.className = `week-dot-label${d.isToday ? ' is-today' : ''}`;
+      lbl.textContent = d.label;
+      cell.append(dot, lbl);
+      dotsRow.appendChild(cell);
+    }
+    container.appendChild(dotsRow);
+  }
+
+  // 0. Lightweight Carryover Reset Bar (P1-2d: default/first action is "予定へ戻す")
   if (!dayLog.lightMode && carryover.total > 0) {
     const bar = document.createElement('div');
     bar.className = 'carryover-bar';
@@ -1247,6 +1309,27 @@ export function renderTodayScreen(
 
     const actions = document.createElement('div');
     actions.className = 'carryover-actions';
+
+    const deferBtn = document.createElement('button');
+    deferBtn.type = 'button';
+    deferBtn.className = 'carryover-btn carryover-btn--defer carryover-btn--default pressable';
+    deferBtn.textContent = '予定へ戻す';
+    deferBtn.addEventListener('click', async () => {
+      try {
+        const addedHiddenIds = await deferCarryoverItemsToPlan(store, todayKey, carryover);
+        onRefresh();
+        showToast('予定へ戻しました', {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 4000,
+          onAction: async () => {
+            await undoCarryoverAction(store, todayKey, addedHiddenIds);
+            onRefresh();
+          },
+        });
+      } catch {
+        showToast(t('common.storageFullError'));
+      }
+    });
 
     const carryBtn = document.createElement('button');
     carryBtn.type = 'button';
@@ -1269,101 +1352,273 @@ export function renderTodayScreen(
       }
     });
 
-    const deferBtn = document.createElement('button');
-    deferBtn.type = 'button';
-    deferBtn.className = 'carryover-btn carryover-btn--defer pressable';
-    deferBtn.textContent = t('today.carryoverDefer');
-    deferBtn.addEventListener('click', async () => {
-      try {
-        const addedHiddenIds = await deferCarryoverItemsToPlan(store, todayKey, carryover);
-        onRefresh();
-        showToast(t('today.carryoverToastDeferred'), {
-          actionLabel: t('today.toastUndo'),
-          durationMs: 4000,
-          onAction: async () => {
-            await undoCarryoverAction(store, todayKey, addedHiddenIds);
-            onRefresh();
-          },
-        });
-      } catch {
-        showToast(t('common.storageFullError'));
-      }
-    });
-
-    actions.append(carryBtn, deferBtn);
+    actions.append(deferBtn, carryBtn);
     bar.append(msg, actions);
     container.appendChild(bar);
   }
 
-  // 1. Resume Card ("前回ここまで") — shown above grid when not in light mode (UX §7 T4-T5)
-  if (resumeCard && !dayLog.lightMode) {
-    const resumeSec = document.createElement('section');
-    resumeSec.className = 'section-block today-resume-wrap';
+  // 1. P0-2 Hero "次の一手" Card (always present; sole black CTA on Today screen; P1-2a Welcome-Back card)
+  if (!dayLog.lightMode) {
+    const nextAction = pickNextAction(
+      {
+        activeSession,
+        sessions,
+        tasks,
+        todos,
+        unitProgress,
+        quizAttempts,
+        pack,
+        dayLog,
+        settings,
+        todayKey,
+        deadlineDayKey: calendarDayKey,
+        overrideKey: heroOverrideKey,
+      },
+      now
+    );
+
+    const heroSec = document.createElement('section');
+    heroSec.className = 'section-block today-hero-wrap';
+    heroSec.setAttribute('aria-label', '次の一手');
 
     const card = document.createElement('article');
-    card.className = 'resume-card';
+    card.className = 'hero-next-card';
 
-    const cardBodyBtn = document.createElement('button');
-    cardBodyBtn.type = 'button';
-    cardBodyBtn.className = 'resume-card-body pressable pressable-surface';
+    if (nextAction.isWelcomeBack) {
+      const head = document.createElement('div');
+      head.className = 'hero-next-head';
+      const titleEl = document.createElement('h2');
+      titleEl.className = 'hero-next-title';
+      titleEl.textContent = 'おかえりなさい';
+      head.appendChild(titleEl);
 
-    const eyebrow = document.createElement('div');
-    eyebrow.className = 'resume-eyebrow';
-    eyebrow.textContent = t('today.resumeHeading');
-    cardBodyBtn.appendChild(eyebrow);
+      const sub = document.createElement('p');
+      sub.className = 'hero-next-memo';
+      sub.textContent = nextAction.primary
+        ? `まずは「${nextAction.primary.title}」から軽く再開できます。`
+        : 'まずは5分だけ、気軽に始めましょう。';
 
-    const trackLine = document.createElement('div');
-    trackLine.className = 'resume-track-line';
-    const trackLbl = resolveTrackLabel(resumeCard.trackId, settings, pack);
-    trackLine.appendChild(createTrackShape(resumeCard.trackId, { ariaLabel: trackLbl }));
-    const titleSpan = document.createElement('span');
-    titleSpan.className = 'resume-title-text';
-    titleSpan.textContent = `${trackLbl} · ${resumeCard.title}`;
-    trackLine.appendChild(titleSpan);
-    cardBodyBtn.appendChild(trackLine);
+      const actions = document.createElement('div');
+      actions.className = 'hero-next-actions';
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'btn btn-primary btn-lg pressable hero-next-cta';
+      startBtn.textContent = '▶ 5分だけ始める';
+      startBtn.addEventListener('click', () => {
+        const rect = card.getBoundingClientRect();
+        const target = nextAction.primary;
+        onStartSession({
+          trackId: target?.trackId || 'exam',
+          ref: target?.ref || { type: 'minline', id: 'minline', title: 'まずは5分だけ' },
+          prevPosition: target?.position || null,
+          expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+        });
+      });
+      actions.appendChild(startBtn);
+      card.append(head, sub, actions);
+    } else if (nextAction.allDone || !nextAction.primary) {
+      const head = document.createElement('div');
+      head.className = 'hero-next-head';
+      const titleEl = document.createElement('h2');
+      titleEl.className = 'hero-next-title';
+      titleEl.textContent = '今日はここまでで十分です';
+      head.appendChild(titleEl);
 
-    if (resumeCard.position) {
-      const posEl = document.createElement('div');
-      posEl.className = 'resume-position';
-      posEl.textContent = resumeCard.position;
-      cardBodyBtn.appendChild(posEl);
+      const actions = document.createElement('div');
+      actions.className = 'hero-next-actions';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'btn btn-secondary pressable';
+      moreBtn.textContent = 'もう1つやる';
+      moreBtn.addEventListener('click', () => {
+        const fallbackUnit = pack?.units?.[0];
+        const rect = card.getBoundingClientRect();
+        onStartSession({
+          trackId: 'exam',
+          ref: fallbackUnit
+            ? { type: 'unit', id: fallbackUnit.id, packId: pack.packId, title: fallbackUnit.title }
+            : { type: 'minline', id: 'minline', title: 'もう1つ進める' },
+          expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+        });
+      });
+      actions.appendChild(moreBtn);
+      card.append(head, actions);
+    } else {
+      const p = nextAction.primary;
+      const line1 = document.createElement('div');
+      line1.className = 'hero-next-head';
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'hero-next-icon';
+      iconWrap.appendChild(createTrackShape(p.trackId || 'exam'));
+      const titleEl = document.createElement('h2');
+      titleEl.className = 'hero-next-title';
+      titleEl.textContent = p.title;
+      const reasonEl = document.createElement('span');
+      reasonEl.className = 'hero-next-reason';
+      reasonEl.textContent = p.reason;
+      line1.append(iconWrap, titleEl, reasonEl);
+      card.appendChild(line1);
+
+      if (p.nextStep) {
+        const line2 = document.createElement('p');
+        line2.className = 'hero-next-memo';
+        line2.textContent = t('today.nextStepPrefix', { text: p.nextStep });
+        card.appendChild(line2);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'hero-next-actions';
+
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'btn btn-primary btn-lg pressable hero-next-cta';
+      startBtn.textContent = p.ctaLabel || '▶ 始める';
+      startBtn.addEventListener('click', () => {
+        const rect = card.getBoundingClientRect();
+        if (p.tier === 'active') {
+          onNavigate('/session');
+          return;
+        }
+        onStartSession({
+          trackId: p.trackId || 'exam',
+          ref: p.ref,
+          prevPosition: p.position || null,
+          expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+        });
+      });
+      actions.appendChild(startBtn);
+
+      const subRow = document.createElement('div');
+      subRow.className = 'hero-next-subrow';
+
+      const visualHref = p.unitId ? resolveVisualHrefForUnit(p.unitId, settings, pack) : null;
+      if (visualHref) {
+        const visLink = document.createElement('a');
+        visLink.className = 'btn btn-secondary btn-sm pressable hero-visual-btn';
+        visLink.href = appendTodayBackParams(visualHref);
+        visLink.textContent = '▶ 図で見る（1分）';
+        subRow.appendChild(visLink);
+      }
+
+      if (nextAction.swapCandidates.length > 0) {
+        const swapBtn = document.createElement('button');
+        swapBtn.type = 'button';
+        swapBtn.className = 'text-link-btn pressable hero-swap-btn';
+        swapBtn.textContent = '別のにする';
+        swapBtn.addEventListener('click', () => {
+          openSheet({
+            title: '次の一手を選ぶ',
+            content: ({ close }) => {
+              const ul = document.createElement('ul');
+              ul.className = 'row-list';
+              for (const cand of nextAction.swapCandidates) {
+                const li = document.createElement('li');
+                li.className = 'row-item';
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'row-body row-body--no-check pressable pressable-surface';
+                const main = document.createElement('span');
+                main.className = 'row-main';
+                const shape = document.createElement('span');
+                shape.className = 'row-shape-wrap';
+                shape.appendChild(createTrackShape(cand.trackId || 'exam'));
+                const txt = document.createElement('span');
+                txt.className = 'row-text';
+                const tt = document.createElement('span');
+                tt.className = 'row-title';
+                tt.textContent = cand.title;
+                const sb = document.createElement('span');
+                sb.className = 'row-subtitle';
+                sb.textContent = cand.reason;
+                txt.append(tt, sb);
+                main.append(shape, txt);
+                btn.appendChild(main);
+                btn.addEventListener('click', () => {
+                  heroOverrideKey = cand.key;
+                  close('swap');
+                  onRefresh();
+                });
+                li.appendChild(btn);
+                ul.appendChild(li);
+              }
+              return ul;
+            },
+          });
+        });
+        subRow.appendChild(swapBtn);
+      }
+
+      if (subRow.childElementCount > 0) {
+        card.append(actions, subRow);
+      } else {
+        card.appendChild(actions);
+      }
     }
 
-    const nextEl = document.createElement('div');
-    nextEl.className = 'resume-next-step';
-    nextEl.textContent = t('today.nextStepPrefix', { text: resumeCard.nextStep });
-    cardBodyBtn.appendChild(nextEl);
+    heroSec.appendChild(card);
 
-    cardBodyBtn.addEventListener('click', () => {
-      openItemDetailSheet({ item: resumeCard, settings, pack, onStartSession });
+    // P1-1: Today's 1 Question (rotates at 4am, checks off & collapses once solved today)
+    const dailyQ = pickTodaysQuestion({
+      unitProgress,
+      quizAttempts,
+      pack,
+      todayKey,
+      dayStartHour,
     });
+    if (dailyQ) {
+      const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
+      const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
+      const solvedDailyToday =
+        Boolean(dayLog?.dailyQuestionDone) ||
+        quizAttempts.some((a) => {
+          if (!a || a.deletedAt || a.u !== dailyQ.unitId || !a.at) return false;
+          const d = new Date(a.at);
+          return !Number.isNaN(d.getTime()) && getDayKey(d, dayStartHour) === todayKey;
+        });
 
-    const footer = document.createElement('div');
-    footer.className = 'resume-footer';
+      const dqCard = document.createElement('div');
+      dqCard.className = `daily-q-card${solvedDailyToday ? ' is-done' : ''}`;
+      if (solvedDailyToday) {
+        const doneLine = document.createElement('span');
+        doneLine.className = 'daily-q-done';
+        doneLine.textContent = `✓ 今日の1問（${dailyQ.title}）完了`;
+        dqCard.appendChild(doneLine);
+      } else {
+        const dqInfo = document.createElement('div');
+        dqInfo.className = 'daily-q-info';
+        const dqLbl = document.createElement('span');
+        dqLbl.className = 'daily-q-label';
+        dqLbl.textContent = '今日の1問';
+        const dqTitle = document.createElement('span');
+        dqTitle.className = 'daily-q-title';
+        dqTitle.textContent = dailyQ.title;
+        dqInfo.append(dqLbl, dqTitle);
 
-    const whenEl = document.createElement('span');
-    whenEl.className = 'resume-when';
-    whenEl.textContent = formatRelativeDateTimeJa(resumeCard.endedAt, now, dayStartHour);
+        if (quizBase) {
+          const dqBtn = document.createElement('a');
+          dqBtn.className = 'btn btn-secondary btn-sm pressable';
+          try {
+            const qu = new URL(quizBase);
+            qu.searchParams.set('unit', dailyQ.unitId);
+            qu.searchParams.set('n', '1');
+            qu.searchParams.set('from', 'note');
+            if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
+              qu.searchParams.set('back', window.location.href);
+            }
+            dqBtn.href = qu.href;
+          } catch {
+            dqBtn.href = quizBase;
+          }
+          dqBtn.textContent = '1問解く ›';
+          dqCard.append(dqInfo, dqBtn);
+        } else {
+          dqCard.appendChild(dqInfo);
+        }
+      }
+      heroSec.appendChild(dqCard);
+    }
 
-    const contBtn = document.createElement('button');
-    contBtn.type = 'button';
-    contBtn.className = 'btn btn-primary btn-sm pressable';
-    contBtn.appendChild(createIcon('play', { size: 14 }));
-    const contText = document.createElement('span');
-    contText.textContent = t('today.resumeContinue');
-    contBtn.appendChild(contText);
-    contBtn.addEventListener('click', () => {
-      onStartSession({
-        trackId: resumeCard.trackId,
-        ref: { ...resumeCard.ref, title: resumeCard.title },
-        prevPosition: resumeCard.position || null,
-      });
-    });
-
-    footer.append(whenEl, contBtn);
-    card.append(cardBodyBtn, footer);
-    resumeSec.appendChild(card);
-    container.appendChild(resumeSec);
+    container.appendChild(heroSec);
   }
 
   // 2. Main 3 Sections (hidden in light mode)
@@ -1877,6 +2132,17 @@ export function renderTodayScreen(
         }
 
         sec.appendChild(ul);
+
+        // P1-2b: When more than 3 review items exist, link remaining to Plan tab
+        const extraReviews = Math.max(0, (ex.dueReviewCount || 0) - ex.items.length);
+        if (extraReviews > 0) {
+          const moreRevBtn = document.createElement('button');
+          moreRevBtn.type = 'button';
+          moreRevBtn.className = 'today-overflow-link pressable tabular';
+          moreRevBtn.textContent = `ほかに ${extraReviews}件 ›`;
+          moreRevBtn.addEventListener('click', () => onNavigate('/plan'));
+          sec.appendChild(moreRevBtn);
+        }
       } else if (ex.completedItems.length === 0) {
         const hasPack = Boolean(pack && Array.isArray(pack.units) && pack.units.length > 0);
         sec.appendChild(
@@ -2141,7 +2407,7 @@ export function renderTodayScreen(
 
     const recBtn = document.createElement('button');
     recBtn.type = 'button';
-    recBtn.className = 'btn btn-primary btn-sm pressable';
+    recBtn.className = 'btn btn-secondary btn-sm pressable';
     recBtn.textContent = t('today.quizMinLineRecordBtn');
     recBtn.addEventListener('click', async () => {
       try {

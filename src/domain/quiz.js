@@ -5,9 +5,16 @@ export const QUIZ_LOG_KEY = 'fequiz_log_v1';
 export const QUIZ_WRONG_KEY = 'fequiz_wrong_v1';
 export const QUIZ_CODE_PREFIX = 'TQR1:';
 export const QUIZ_SCHEMA = 'tsuzuku.quizResult/v1';
-export const MAX_QUIZ_PAYLOAD_BYTES = 1024 * 1024; // 1MB
-export const MAX_QUIZ_ATTEMPTS = 5000;
+export const MAX_QUIZ_PAYLOAD_BYTES = 1024 * 1024; // 1MB per transfer code
+export const MAX_QUIZ_ATTEMPTS = 5000; // per TQR1 transfer code payload
+export const MAX_STORED_QUIZ_ATTEMPTS = 20000; // total stored attempts cap (3-pass x 1,479+ questions)
 export const MIN_LINE_QUIZ_THRESHOLD = 5;
+
+export const DEFAULT_QUIZ_SOURCES = {
+  'fe-site': { label: 'FE学習サイト', kind: 'original', retry: 'ids' },
+  space: { label: 'クイズスペース', kind: 'original', retry: 'none' },
+  official: { label: '公式過去問', kind: 'official', retry: 'none' },
+};
 
 const QUESTION_ID_RE = /^[a-z0-9-]+:[a-zA-Z0-9_-]{1,64}$/;
 
@@ -18,7 +25,7 @@ export const FE_SITE_Q_UNIT_MAP = {
   1: 'fe-a-0101', 2: 'fe-a-0101', 3: 'fe-a-0101', 4: 'fe-a-0101', 5: 'fe-a-0101',
   6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102',
   9: 'fe-a-0103', 10: 'fe-a-0103', 11: 'fe-a-0103',
-  12: 'fe-a-0104', 13: 'fe-a-0104',
+  12: 'fe-a-0401', 13: 'fe-a-0401',
   14: 'fe-a-0202', 15: 'fe-a-0202',
   16: 'fe-a-0201',
   17: 'fe-a-0301', 18: 'fe-a-0301', 19: 'fe-a-0301', 20: 'fe-a-0301',
@@ -56,9 +63,87 @@ export const FE_SITE_Q_UNIT_MAP = {
  * Published visual/animation slugs by unitId for the Unit Detail "[図で見る]" button.
  */
 export const UNIT_VISUAL_PATHS = {
+  'fe-a-0201': 'anim/ds-basics.html',
   'fe-a-0202': 'anim/bubble-sort.html',
-  'fe-b-0105': 'anim/bubble-sort.html',
+  'fe-b-0101': 'anim/pseudo-trace.html',
+  'fe-b-0102': 'anim/array-scan.html',
+  'fe-b-0103': 'anim/stack-queue-list.html',
+  'fe-b-0104': 'anim/recursion-tree.html',
+  'fe-b-0105': 'anim/search-sort.html',
+  'fe-b-2001': 'anim/call-stack.html',
 };
+
+export function getQuizSourceKey(qId) {
+  if (typeof qId !== 'string') return 'unknown';
+  const idx = qId.indexOf(':');
+  return idx > 0 ? qId.slice(0, idx) : 'unknown';
+}
+
+export function getQuizSourceConfig(sourceKey, pack = null) {
+  const sources = pack?.quizSources || DEFAULT_QUIZ_SOURCES;
+  return (
+    sources[sourceKey] ||
+    DEFAULT_QUIZ_SOURCES[sourceKey] || {
+      label: sourceKey || '外部クイズ',
+      kind: 'original',
+      retry: 'none',
+    }
+  );
+}
+
+/**
+ * Re-lookup unitId at read time using latest mapping (fe-site qUnitMap or pack.unitOverrides)
+ * so unit-mapping fixes (e.g. q12/q13 -> fe-a-0401) apply retroactively to stored attempts.
+ */
+export function resolveAttemptUnitId(att, { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP } = {}) {
+  if (!att || typeof att.q !== 'string') return att?.u || null;
+  const overrides = pack?.unitOverrides;
+  if (overrides && typeof overrides[att.q] === 'string' && overrides[att.q]) {
+    return overrides[att.q];
+  }
+  const m = /^fe-site:(\d+)$/.exec(att.q);
+  if (m && qUnitMap) {
+    const mapped = qUnitMap[Number(m[1])];
+    if (mapped) return mapped;
+  }
+  return att.u || null;
+}
+
+/**
+ * Validate untrusted private-links.json (personal layer, never committed to public repo).
+ * Accepts { [unitId]: [{ label, href, chapter?, section? }] } or { units: { ... } }.
+ */
+export function sanitizePrivateLinksMap(raw, validUnitIds = null) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const source =
+    raw.units && typeof raw.units === 'object' && !Array.isArray(raw.units) ? raw.units : raw;
+  const out = {};
+  for (const [unitId, entries] of Object.entries(source)) {
+    if (typeof unitId !== 'string' || !unitId.trim()) continue;
+    if (validUnitIds instanceof Set && validUnitIds.size > 0 && !validUnitIds.has(unitId)) {
+      continue;
+    }
+    const list = Array.isArray(entries) ? entries : entries ? [entries] : [];
+    const clean = [];
+    for (const item of list.slice(0, 8)) {
+      if (!item || typeof item !== 'object') continue;
+      const href = sanitizeHttpsHref(item.href || item.url);
+      if (!href) continue;
+      const chapter = typeof item.chapter === 'string' || typeof item.chapter === 'number'
+        ? String(item.chapter).trim().slice(0, 20)
+        : '';
+      const label =
+        typeof item.label === 'string' && item.label.trim()
+          ? item.label.trim().slice(0, 80)
+          : chapter
+            ? `解説書 第${chapter}章`
+            : '解説書を見る';
+      clean.push({ label, href });
+    }
+    if (clean.length > 0) out[unitId] = clean;
+  }
+  return out;
+}
 
 function toBase64Url(bytes) {
   let bin = '';
@@ -134,6 +219,12 @@ export function validateQuizAttempt(raw, validUnitIds) {
     at,
   };
   if (raw.legacy === true) out.legacy = true;
+  if (raw.syllabus === 'current' || raw.syllabus === 'old-only' || raw.syllabus === 'changed') {
+    out.syllabus = raw.syllabus;
+  }
+  if (typeof raw.cite === 'string' && raw.cite.trim()) {
+    out.cite = raw.cite.trim().slice(0, 120);
+  }
   return out;
 }
 
@@ -255,9 +346,9 @@ export function mergeQuizAttempts(existing = [], incoming = [], validUnitIds = n
   }
 
   let records = Array.from(byId.values());
-  if (records.length > MAX_QUIZ_ATTEMPTS) {
+  if (records.length > MAX_STORED_QUIZ_ATTEMPTS) {
     records.sort((a, b) => attemptTimestampMs(a) - attemptTimestampMs(b));
-    records = records.slice(records.length - MAX_QUIZ_ATTEMPTS);
+    records = records.slice(records.length - MAX_STORED_QUIZ_ATTEMPTS);
   }
 
   return { records, added, skipped, rejected };
@@ -396,13 +487,19 @@ export async function importQuizTransferCode(store, pack, codeText) {
  * - stable       : accuracy >= 80% AND total >= 5 AND latest 3 attempts are all correct AND no unresolved wrong
  * - almost       : otherwise (e.g. 60-79%, or >=80% with <5 attempts / <3 consecutive recent ok)
  */
-export function computeQuizStatsByUnit(quizAttempts = [], { dayStartHour = 4 } = {}) {
-  const active = (quizAttempts || []).filter((a) => a && !a.deletedAt && a.u && a.q);
+export function computeQuizStatsByUnit(
+  quizAttempts = [],
+  { dayStartHour = 4, pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP } = {}
+) {
+  const active = (quizAttempts || []).filter(
+    (a) => a && !a.deletedAt && a.u && a.q && a.syllabus !== 'old-only'
+  );
   const byUnit = new Map();
 
   for (const att of active) {
-    if (!byUnit.has(att.u)) byUnit.set(att.u, []);
-    byUnit.get(att.u).push(att);
+    const resolvedUnit = resolveAttemptUnitId(att, { pack, qUnitMap }) || att.u;
+    if (!byUnit.has(resolvedUnit)) byUnit.set(resolvedUnit, []);
+    byUnit.get(resolvedUnit).push(att);
   }
 
   const statsMap = new Map();
@@ -420,15 +517,35 @@ export function computeQuizStatsByUnit(quizAttempts = [], { dayStartHour = 4 } =
     let correct = 0;
     let lastAt = null;
     const latestByQuestion = new Map();
+    const bySource = {};
     // Track the first wrong attempt in the current unresolved wrong streak per question
     const wrongStreakStartByQuestion = new Map();
 
     for (const att of sorted) {
+      const srcKey = getQuizSourceKey(att.q);
+      if (!bySource[srcKey]) {
+        const cfg = getQuizSourceConfig(srcKey, pack);
+        bySource[srcKey] = {
+          source: srcKey,
+          label: cfg.label,
+          kind: cfg.kind,
+          retry: cfg.retry,
+          total: 0,
+          correct: 0,
+          wrong: 0,
+          unresolvedWrongCount: 0,
+        };
+      }
+      bySource[srcKey].total += 1;
       if (att.ok) {
         correct += 1;
+        bySource[srcKey].correct += 1;
         wrongStreakStartByQuestion.delete(att.q);
-      } else if (!wrongStreakStartByQuestion.has(att.q)) {
-        wrongStreakStartByQuestion.set(att.q, att);
+      } else {
+        bySource[srcKey].wrong += 1;
+        if (!wrongStreakStartByQuestion.has(att.q)) {
+          wrongStreakStartByQuestion.set(att.q, att);
+        }
       }
       if (att.at) lastAt = att.at;
       latestByQuestion.set(att.q, att);
@@ -443,6 +560,8 @@ export function computeQuizStatsByUnit(quizAttempts = [], { dayStartHour = 4 } =
     for (const [qId, latest] of latestByQuestion.entries()) {
       if (!latest.ok) {
         unresolvedWrongIds.push(qId);
+        const srcKey = getQuizSourceKey(qId);
+        if (bySource[srcKey]) bySource[srcKey].unresolvedWrongCount += 1;
         const streakStart = wrongStreakStartByQuestion.get(qId) || latest;
         let dk = '0000-00-00'; // legacy unknown date -> immediately eligible for review
         if (streakStart.at) {
@@ -488,6 +607,17 @@ export function computeQuizStatsByUnit(quizAttempts = [], { dayStartHour = 4 } =
         ? addDays(unresolvedWrongEarliestDayKey, 1)
         : unresolvedWrongEarliestDayKey;
 
+    const officialStats = bySource.official
+      ? {
+          total: bySource.official.total,
+          correct: bySource.official.correct,
+          accuracy:
+            bySource.official.total > 0
+              ? Math.round((bySource.official.correct / bySource.official.total) * 100)
+              : 0,
+        }
+      : null;
+
     statsMap.set(unitId, {
       unitId,
       total,
@@ -501,6 +631,8 @@ export function computeQuizStatsByUnit(quizAttempts = [], { dayStartHour = 4 } =
       quizReviewDueOn,
       status,
       suggestedRating,
+      bySource,
+      officialStats,
     });
   }
 
@@ -533,6 +665,43 @@ export function extractFeSiteQuestionNumbers(qIds = []) {
     if (m) nums.push(Number(m[1]));
   }
   return Array.from(new Set(nums)).sort((a, b) => a - b);
+}
+
+/**
+ * Generic source-aware wrong-question retry info.
+ * Sources with retry="ids" produce a safe quiz URL; retry="none" returns count-only labels without question IDs in URL.
+ */
+export function resolveWrongQuizRetries(unitId, unresolvedWrongIds, settings = {}, pack = null) {
+  const bySource = new Map();
+  for (const qId of unresolvedWrongIds || []) {
+    const src = getQuizSourceKey(qId);
+    if (!bySource.has(src)) bySource.set(src, []);
+    bySource.get(src).push(qId);
+  }
+  const results = [];
+  for (const [src, ids] of bySource.entries()) {
+    const cfg = getQuizSourceConfig(src, pack);
+    if (cfg.retry === 'ids' && src === 'fe-site') {
+      const href = resolveWrongQuizHref(unitId, ids, settings, pack);
+      results.push({
+        source: src,
+        label: cfg.label,
+        count: ids.length,
+        retry: 'ids',
+        href,
+      });
+    } else {
+      results.push({
+        source: src,
+        label: cfg.label,
+        count: ids.length,
+        retry: 'none',
+        href: null,
+        note: `誤答 ${ids.length}問（${cfg.label}で解き直す）`,
+      });
+    }
+  }
+  return results;
 }
 
 /**
@@ -574,4 +743,59 @@ export function resolveVisualHrefForUnit(unitId, settings = {}, pack = null) {
   } catch {
     return null;
   }
+}
+
+/**
+ * P0-3e: Unified 4-state display status combining self-evaluation (unitProgress) and quizStats.
+ * Raw unitProgress and quizAttempts remain strictly separate in storage.
+ *
+ * - untouched (○): no study and no quiz
+ * - learning  (◐): study record exists, or quiz is 'almost'/'stable' without mastered self-eval
+ * - reviewing (◎): review due, self-eval is reviewing, or quiz has unresolved wrong / needs_review
+ * - mastered  (●): self-eval is mastered AND quiz is stable or unanswered
+ *
+ * Mismatch case: self-eval is mastered while quiz has wrong answers -> status='reviewing' + mismatchNote.
+ */
+export function computeUnifiedUnitStatus(progress = null, quizStats = null, { todayKey = null } = {}) {
+  const selfStatus = progress?.status || 'untouched';
+  const hasStudy =
+    selfStatus !== 'untouched' ||
+    Boolean(progress?.lastStudiedAt) ||
+    (Number(progress?.totalMin) || 0) > 0;
+  const quizStatus = quizStats?.status || 'unanswered';
+  const hasQuiz = (quizStats?.total || 0) > 0;
+  const wrongCount = quizStats?.unresolvedWrongIds?.length || 0;
+  const reviewDue = Boolean(
+    todayKey &&
+      progress?.review?.dueOn &&
+      selfStatus !== 'mastered' &&
+      progress.review.dueOn <= todayKey
+  );
+
+  // Mismatch: self-evaluation is mastered, but quiz indicates needs_review / wrong answers
+  if (selfStatus === 'mastered' && (wrongCount > 0 || quizStatus === 'needs_review')) {
+    return {
+      status: 'reviewing',
+      icon: '◎',
+      label: '要復習',
+      mismatchNote:
+        wrongCount > 0
+          ? `自己評価は定着・クイズで誤答 ${wrongCount}問`
+          : '自己評価は定着・クイズは要復習',
+    };
+  }
+
+  if (selfStatus === 'mastered' && (quizStatus === 'stable' || quizStatus === 'unanswered')) {
+    return { status: 'mastered', icon: '●', label: '定着', mismatchNote: null };
+  }
+
+  if (reviewDue || selfStatus === 'reviewing' || wrongCount > 0 || quizStatus === 'needs_review') {
+    return { status: 'reviewing', icon: '◎', label: '要復習', mismatchNote: null };
+  }
+
+  if (hasStudy || hasQuiz) {
+    return { status: 'learning', icon: '◐', label: '学習中', mismatchNote: null };
+  }
+
+  return { status: 'untouched', icon: '○', label: '未着手', mismatchNote: null };
 }

@@ -7,6 +7,8 @@ const STATIC_ROOT_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
+  './assets/tokens.css',
+  './assets/motion.css',
   './assets/app.css',
   './assets/icons.svg',
 ];

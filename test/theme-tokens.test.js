@@ -56,3 +56,15 @@ test('UX §17: assets/app.css contains zero --ink-muted and zero scale(0.97)', (
   assert.equal(css.includes('--ink-muted'), false, 'Found undefined --ink-muted token in app.css');
   assert.equal(css.includes('scale(0.97)'), false, 'Found deprecated scale(0.97) in app.css');
 });
+
+test('Big1 P2-1 & P2-3: shared tokens.css and motion.css match identically across tsuzuku-note and fe-exam-site', () => {
+  const feDir = path.resolve(rootDir, '../fe-exam-site');
+  if (!fs.existsSync(feDir)) return;
+  const noteTokens = fs.readFileSync(path.join(rootDir, 'assets/tokens.css'), 'utf8');
+  const feTokens = fs.readFileSync(path.join(feDir, 'tokens.css'), 'utf8');
+  assert.equal(noteTokens, feTokens, 'tokens.css must be identical in both repos');
+
+  const noteMotion = fs.readFileSync(path.join(rootDir, 'assets/motion.css'), 'utf8');
+  const feMotion = fs.readFileSync(path.join(feDir, 'motion.css'), 'utf8');
+  assert.equal(noteMotion, feMotion, 'motion.css must be identical in both repos');
+});

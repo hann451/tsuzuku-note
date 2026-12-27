@@ -22,6 +22,7 @@ import {
   countUnexportedSessions,
   UNEXPORTED_SESSION_WARN_THRESHOLD,
 } from '../../domain/streak.js';
+import { getPackUnitIdSet, sanitizePrivateLinksMap } from '../../domain/quiz.js';
 import { t } from '../../i18n/ja.js';
 import { isDevMode } from '../../router.js';
 import { createIcon } from '../icon.js';
@@ -1449,6 +1450,80 @@ export function renderSettingsScreen(
           });
         },
         { unset: setCount === 0 }
+      )
+    );
+
+    // Personal layer: private-links.json import (big3 §3-4 #5, stored locally only, never committed)
+    const privateLinksMap = settings.privateLinks || {};
+    const privateCount = Object.keys(privateLinksMap).length;
+    card.appendChild(
+      createLinkRow(
+        '個人リンク（解説書など）',
+        privateCount > 0 ? `${privateCount}単元登録済み` : '未登録',
+        () => {
+          openSheet({
+            title: '個人リンクの読み込み',
+            content: ({ close }) => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '12px';
+
+              const note = document.createElement('p');
+              note.className = 't-footnote';
+              note.textContent =
+                'private-links.json（単元IDごとの解説書・動画URL）を端末内のみに読み込みます。公開パックには含まれません。';
+
+              const fileInput = document.createElement('input');
+              fileInput.type = 'file';
+              fileInput.accept = 'application/json,.json';
+              fileInput.hidden = true;
+
+              const loadBtn = document.createElement('button');
+              loadBtn.type = 'button';
+              loadBtn.className = 'btn btn-primary pressable';
+              loadBtn.textContent = 'private-links.json を選ぶ';
+              loadBtn.addEventListener('click', () => fileInput.click());
+
+              fileInput.addEventListener('change', async () => {
+                const f = fileInput.files?.[0];
+                if (!f) return;
+                try {
+                  const text = await f.text();
+                  const parsed = JSON.parse(text);
+                  const clean = sanitizePrivateLinksMap(parsed, getPackUnitIdSet(pack));
+                  const count = Object.keys(clean).length;
+                  if (count === 0) {
+                    showToast('有効な https リンクが見つかりませんでした');
+                    return;
+                  }
+                  await store.putSettings({ privateLinks: clean });
+                  close('imported');
+                  showToast(`個人リンクを${count}単元読み込みました`);
+                  onRefresh();
+                } catch {
+                  showToast('JSONファイルの読み込みに失敗しました');
+                }
+              });
+
+              col.append(note, loadBtn, fileInput);
+              if (privateCount > 0) {
+                const clearBtn = document.createElement('button');
+                clearBtn.type = 'button';
+                clearBtn.className = 'btn btn-danger pressable';
+                clearBtn.textContent = '個人リンクを消去';
+                clearBtn.addEventListener('click', async () => {
+                  await store.putSettings({ privateLinks: {} });
+                  close('cleared');
+                  showToast('個人リンクを消去しました');
+                  onRefresh();
+                });
+                col.appendChild(clearBtn);
+              }
+              return col;
+            },
+          });
+        },
+        { unset: privateCount === 0 }
       )
     );
 

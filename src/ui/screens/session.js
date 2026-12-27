@@ -1,4 +1,5 @@
 import {
+  resolveEffectiveLinks,
   resolveLinkHref,
   resolveSessionLinks,
   resolveTrackLabel,
@@ -13,6 +14,7 @@ import {
   formatTimeJa,
   getDurationMinutesFloor,
 } from '../../domain/daykey.js';
+import { resolveVisualHrefForUnit } from '../../domain/quiz.js';
 import {
   computeActiveElapsedMs,
   discardActiveSession,
@@ -21,11 +23,13 @@ import {
   saveSessionReflection,
 } from '../../domain/session.js';
 import {
+  computeTodayTotals,
   removeCompletedTodayEntry,
   setDayLogMinLineDone,
 } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
+import { createChip, createChipGroup } from '../components/chip.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
@@ -220,8 +224,61 @@ export function openReflectionSheet({
       prevMinLineDone,
     } = savedResult;
 
+    const afterSnap = store.snapshot();
+    const afterUp = isExam && progressId
+      ? (afterSnap.unitProgress || []).find((u) => u && u.id === progressId)
+      : null;
+    const prevStatus = prevUnitProgress?.status || 'untouched';
+    const nextStatus = afterUp?.status || prevStatus;
+    const statusChangedLine =
+      isExam && prevStatus !== nextStatus
+        ? `${title} → ${t(`detail.unitStatus.${nextStatus}`)}`
+        : null;
+    const todayTotalsAfter = computeTodayTotals({
+      sessions: afterSnap.sessions,
+      todayKey: dayKey,
+    });
+    const prevDayMin = Math.max(0, todayTotalsAfter.totalMin - durationMin);
+
     close('saved');
     if (onSaved) onSaved();
+
+    // P1-4a & P1-4b: 1.2s M-grow completion feedback overlay (no extra tap required)
+    if (typeof document !== 'undefined' && durationMin >= 1) {
+      const ov = document.createElement('div');
+      ov.className = 'session-grow-banner';
+      ov.setAttribute('role', 'status');
+      const goalMin = Math.max(60, todayTotalsAfter.totalMin);
+      const fromPct = Math.min(100, Math.round((prevDayMin / goalMin) * 100));
+      const toPct = Math.min(100, Math.round((todayTotalsAfter.totalMin / goalMin) * 100));
+
+      const headline = document.createElement('div');
+      headline.className = 'session-grow-head tabular';
+      headline.textContent = `＋${durationMin}分　今日 ${formatDurationJa(todayTotalsAfter.totalMin)}`;
+
+      const track = document.createElement('div');
+      track.className = 'session-grow-track';
+      const fill = document.createElement('div');
+      fill.className = 'session-grow-fill';
+      fill.style.width = `${fromPct}%`;
+      track.appendChild(fill);
+
+      ov.append(headline, track);
+      if (statusChangedLine) {
+        const stLine = document.createElement('div');
+        stLine.className = 'session-grow-status';
+        stLine.textContent = statusChangedLine;
+        ov.appendChild(stLine);
+      }
+      document.body.appendChild(ov);
+      requestAnimationFrame(() => {
+        fill.style.width = `${toPct}%`;
+      });
+      setTimeout(() => {
+        ov.classList.add('is-leaving');
+        setTimeout(() => ov.remove(), 180);
+      }, 1200);
+    }
 
     // Targeted Undo toast (P1-4: never overwrites unrelated dayLog mutations)
     showToast(t('session.toastSaved', { duration: durationLabel }), {
@@ -309,7 +366,18 @@ export function openReflectionSheet({
       nextInput.placeholder = t('session.reflectNextStepPlaceholder');
       nextInput.autocomplete = 'off';
       nextInput.value = initialNextStep || '';
-      nextField.append(nextLabel, nextInput);
+      // P1-4c: 3 next-step candidate chips
+      const nextChips = createChipGroup(
+        ['続きから', '5問解く', '図で確認'].map((cand) =>
+          createChip({
+            label: cand,
+            onClick: () => {
+              nextInput.value = cand;
+            },
+          })
+        )
+      );
+      nextField.append(nextLabel, nextInput, nextChips);
       wrap.appendChild(nextField);
 
       const reflectContext = resolveSessionContext({
@@ -447,6 +515,7 @@ export function renderSessionScreen(
     store,
     pack,
     isEntering = false,
+    expandRect = null,
     onMinimize,
     onOpenSettings = null,
     onTogglePause,
@@ -520,7 +589,7 @@ export function renderSessionScreen(
   center.className = 'session-center';
 
   const elapsedEl = document.createElement('div');
-  elapsedEl.className = 'session-elapsed';
+  elapsedEl.className = 'session-elapsed tabular';
   elapsedEl.setAttribute('aria-label', t('session.elapsedAria'));
 
   const nowEl = document.createElement('div');
@@ -606,14 +675,73 @@ export function renderSessionScreen(
     center.appendChild(contextBlock);
   }
 
-  // Resolve external links (unit guide/quiz, task Obsidian, min-line quiz/url)
-  const links = resolveSessionLinks({
+  // P0-4a & P0-4b: Fixed-order outline buttons [解説] [図で見る] [5問解く] for unit sessions (omit missing)
+  const rawSessionLinks = resolveSessionLinks({
     unit: sessionCtx.unit,
     task: sessionCtx.task,
     minLine: sessionCtx.targetType === 'minline',
     settings,
     pack,
   });
+
+  function appendNoteReturnParams(rawUrl) {
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return rawUrl;
+      u.searchParams.set('from', 'note');
+      if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
+        u.searchParams.set('back', window.location.href);
+      }
+      return u.href;
+    } catch {
+      return rawUrl;
+    }
+  }
+
+  let links = rawSessionLinks;
+  if (sessionCtx.targetType === 'unit' && sessionCtx.unit) {
+    const ordered = [];
+    const guideLink = rawSessionLinks.find((l) => l.type === 'guide');
+    if (guideLink) {
+      ordered.push({
+        type: 'guide',
+        label: '解説',
+        href: appendNoteReturnParams(guideLink.href),
+        external: false,
+      });
+    }
+    const visualHref = resolveVisualHrefForUnit(sessionCtx.unit.id, settings, pack);
+    if (visualHref) {
+      ordered.push({
+        type: 'visual',
+        label: '図で見る',
+        href: appendNoteReturnParams(visualHref),
+        external: false,
+      });
+    }
+    const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
+    const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
+    if (quizBase) {
+      try {
+        const qu = new URL(quizBase);
+        qu.searchParams.set('unit', sessionCtx.unit.id);
+        qu.searchParams.set('n', '5');
+        qu.searchParams.set('from', 'note');
+        if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
+          qu.searchParams.set('back', window.location.href);
+        }
+        ordered.push({
+          type: 'quiz',
+          label: '5問解く',
+          href: qu.href,
+          external: false,
+        });
+      } catch {
+        // ignore invalid base
+      }
+    }
+    links = ordered;
+  }
 
   const hasUnresolvedUnitLinks = Boolean(
     sessionCtx.targetType === 'unit' &&
@@ -838,6 +966,39 @@ export function renderSessionScreen(
   sessionBody.appendChild(controls);
   screen.appendChild(sessionBody);
   container.appendChild(screen);
+
+  // P2-3 M-expand: FLIP 280ms ease-out from clicked card rect into full-screen session
+  const reducedMotion = Boolean(
+    globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches
+  );
+  if (expandRect && !reducedMotion && typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+    const scaleX = Math.max(0.2, expandRect.width / window.innerWidth);
+    const scaleY = Math.max(0.15, expandRect.height / window.innerHeight);
+    const dx = expandRect.left;
+    const dy = expandRect.top;
+    screen.classList.add('is-expanding');
+    screen.style.transformOrigin = 'top left';
+    screen.style.transform = `translate(${dx}px, ${dy}px) scale(${scaleX}, ${scaleY})`;
+    screen.style.borderRadius = '16px';
+    sessionBody.style.opacity = '0';
+    requestAnimationFrame(() => {
+      screen.style.transition = 'transform 280ms cubic-bezier(0.2, 0.8, 0.2, 1), border-radius 280ms ease-out';
+      screen.style.transform = 'translate(0, 0) scale(1, 1)';
+      screen.style.borderRadius = '0px';
+      setTimeout(() => {
+        screen.style.transition = '';
+        screen.style.transform = '';
+        screen.style.transformOrigin = '';
+        screen.style.borderRadius = '';
+        screen.classList.remove('is-expanding');
+        sessionBody.style.transition = 'opacity 120ms ease-out';
+        sessionBody.style.opacity = '1';
+        setTimeout(() => {
+          sessionBody.style.transition = '';
+        }, 140);
+      }, 280);
+    });
+  }
 
   // Clock Mode mounting & landscape auto-switch (Item 2: compact <600px only; manual button works at all widths)
   let clockHandle = null;

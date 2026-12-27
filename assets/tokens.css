@@ -1,0 +1,49 @@
+/* ==========================================================================
+   Shared Design Tokens — つづくノート & FE学習サイト (P2-1)
+   Strict monochrome semantic palette (light & dark), >=4.5:1 text contrast.
+   ========================================================================== */
+:root {
+  color-scheme: light dark;
+
+  --t-bg: #F6F6F3;
+  --t-surface: #FFFFFF;
+  --t-surface-hover: #F2F2EF;
+  --t-surface-press: #E8E8E4;
+  --t-ink: #111111;
+  --t-ink-2: #474747;
+  --t-ink-3: #6A6A6A;
+  --t-line: #E3E3DF;
+  --t-line-strong: #BDBDB8;
+  --t-on-ink: #FFFFFF;
+  --t-radius-sm: 8px;
+  --t-radius-md: 12px;
+  --t-radius-lg: 16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --t-bg: #0E0E0E;
+    --t-surface: #1A1A1A;
+    --t-surface-hover: #202020;
+    --t-surface-press: #2C2C2C;
+    --t-ink: #F2F2F2;
+    --t-ink-2: #B8B8B8;
+    --t-ink-3: #8F8F8F;
+    --t-line: #2B2B2B;
+    --t-line-strong: #4A4A4A;
+    --t-on-ink: #0E0E0E;
+  }
+}
+
+:root[data-theme="dark"] {
+  --t-bg: #0E0E0E;
+  --t-surface: #1A1A1A;
+  --t-surface-hover: #202020;
+  --t-surface-press: #2C2C2C;
+  --t-ink: #F2F2F2;
+  --t-ink-2: #B8B8B8;
+  --t-ink-3: #8F8F8F;
+  --t-line: #2B2B2B;
+  --t-line-strong: #4A4A4A;
+  --t-on-ink: #0E0E0E;
+}

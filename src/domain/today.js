@@ -1,4 +1,4 @@
-import { diffDays, formatLocalISO, getDayKey } from './daykey.js';
+import { addDays, diffDays, formatLocalISO, getCalendarDayKey, getDayKey, parseDayKey } from './daykey.js';
 import { computeReviewQueue } from './review.js';
 import { computeActiveElapsedMs } from './session.js';
 
@@ -1011,4 +1011,342 @@ export function undoCarryoverAction(store, dayKey, addedHiddenIds = []) {
     carryoverAction: null,
     hidden: (log.hidden || []).filter((id) => !dropSet.has(id)),
   }));
+}
+
+/**
+ * Compute days elapsed since the user's most recent non-deleted study session (or null if none).
+ */
+export function computeDaysSinceLastStudy(sessions = [], todayKey, dayStartHour = 4) {
+  let latestDayKey = null;
+  for (const s of sessions || []) {
+    if (!s || s.deletedAt) continue;
+    let dk = s.dayKey;
+    if (!dk && (s.endedAt || s.startedAt)) {
+      const d = new Date(s.endedAt || s.startedAt);
+      if (!Number.isNaN(d.getTime())) dk = getDayKey(d, dayStartHour);
+    }
+    if (dk && (!latestDayKey || dk > latestDayKey)) latestDayKey = dk;
+  }
+  if (!latestDayKey || !todayKey) return null;
+  return diffDays(latestDayKey, todayKey);
+}
+
+/**
+ * P0-2: Pure function computing the single Hero "次の一手" action card and top-3 swap candidates.
+ * Never persisted; always calculated fresh from state & now.
+ *
+ * 5-tier priority:
+ * 1. active   — 計測中 (activeSession)
+ * 2. resume   — 前回の続き (computeResumeCard)
+ * 3. dueToday — 今日締切 (incomplete assignment with dueOn <= deadlineDayKey)
+ * 4. review   — 復習期限・クイズ誤答 (nearest dueOn first, P1-2b)
+ * 5. nextUnit — 次の未着手単元 (first untouched/learning unit in pack)
+ */
+export function pickNextAction(state = {}, now = new Date()) {
+  const settings = state.settings || {};
+  const dayStartHour = settings.dayStartHour ?? 4;
+  const todayKey = state.todayKey || getDayKey(now, dayStartHour);
+  const deadlineDayKey = state.deadlineDayKey || getCalendarDayKey(now);
+  const activeSession = state.activeSession || null;
+  const sessions = state.sessions || [];
+  const tasks = state.tasks || [];
+  const unitProgress = state.unitProgress || [];
+  const quizAttempts = state.quizAttempts || [];
+  const pack = state.pack || null;
+  const dayLog = state.dayLog || null;
+  const overrideKey = state.overrideKey || null;
+
+  const excluded = new Set([...(dayLog?.hidden || []), ...(dayLog?.deferred || [])]);
+  const completedKeys = new Set();
+  for (const e of dayLog?.completedToday || []) {
+    if (e?.itemId) completedKeys.add(e.itemId);
+    if (e?.ref) {
+      const mk = makeTargetKey(e.ref);
+      if (mk) completedKeys.add(mk);
+    }
+  }
+
+  const daysSinceLastStudy = computeDaysSinceLastStudy(sessions, todayKey, dayStartHour);
+  const studiedToday = sessions.some((s) => s && !s.deletedAt && s.dayKey === todayKey);
+  const isWelcomeBack = Boolean(
+    !activeSession &&
+      !studiedToday &&
+      daysSinceLastStudy != null &&
+      daysSinceLastStudy >= 3
+  );
+
+  const candidates = [];
+  const seenKeys = new Set();
+
+  function pushCandidate(cand) {
+    if (!cand || !cand.key || seenKeys.has(cand.key)) return;
+    seenKeys.add(cand.key);
+    candidates.push(cand);
+  }
+
+  // Tier 1: Active session
+  if (activeSession) {
+    const ref = activeSession.ref || null;
+    pushCandidate({
+      tier: 'active',
+      key: `active:${activeSession.id}`,
+      trackId: activeSession.trackId || 'exam',
+      ref,
+      title: ref?.title || '学習セッション',
+      reason: activeSession.pausedAtMs != null ? '一時停止中' : '計測中',
+      nextStep: null,
+      unitId: ref?.type === 'unit' ? ref.id : null,
+      ctaLabel: activeSession.pausedAtMs != null ? '▶ 再開する' : '▶ セッションを開く',
+    });
+  }
+
+  // Tier 2: Resume card ("前回の続き")
+  const resume = computeResumeCard({ sessions, tasks, unitProgress, pack });
+  if (resume && !completedKeys.has(resume.targetKey)) {
+    let reason = '前回の続き';
+    if (resume.endedAt) {
+      const ed = new Date(resume.endedAt);
+      if (!Number.isNaN(ed.getTime())) {
+        const delta = diffDays(getDayKey(ed, dayStartHour), todayKey);
+        if (delta === 1) reason = '昨日の続き';
+        else if (delta === 0) reason = 'さっきの続き';
+      }
+    }
+    pushCandidate({
+      tier: 'resume',
+      key: resume.targetKey || `resume:${resume.title}`,
+      trackId: resume.trackId,
+      ref: { ...resume.ref, title: resume.title },
+      title: resume.title,
+      reason,
+      nextStep: resume.nextStep || null,
+      position: resume.position || null,
+      unitId: resume.ref?.type === 'unit' ? resume.ref.id : null,
+      ctaLabel: '▶ 始める',
+    });
+  }
+
+  // Tier 3: Assignments due today (or already past due date, nearest first — no blaming copy)
+  const dueTasks = (tasks || [])
+    .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.trackId === 'assignment' && tk.dueOn)
+    .filter((tk) => !excluded.has(tk.id) && !excluded.has(`task:${tk.id}`) && !completedKeys.has(`task:${tk.id}`))
+    .filter((tk) => {
+      // Safe check against malformed dueOn strings
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(tk.dueOn)) return false;
+      return tk.dueOn <= deadlineDayKey;
+    })
+    .slice()
+    .sort((a, b) => (a.dueOn > b.dueOn ? -1 : a.dueOn < b.dueOn ? 1 : 0)); // nearest due first
+
+  for (const tk of dueTasks) {
+    const diff = diffDays(deadlineDayKey, tk.dueOn);
+    pushCandidate({
+      tier: 'dueToday',
+      key: `task:${tk.id}`,
+      trackId: 'assignment',
+      ref: { type: 'task', id: tk.id, title: tk.title },
+      title: tk.title,
+      reason: diff === 0 ? '締切 今日' : '締切 確認',
+      nextStep: tk.nextStep?.trim() || null,
+      unitId: null,
+      task: tk,
+      ctaLabel: '▶ 始める',
+    });
+  }
+
+  // Tier 4: Review due / Quiz wrong (nearest dueOn first per P1-2b)
+  if (pack && Array.isArray(pack.units)) {
+    const unitById = new Map(pack.units.map((u) => [u.id, u]));
+    const validUnitIds = new Set(pack.units.map((u) => u.id));
+    const reviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId, {
+      quizAttempts,
+      dayStartHour,
+      validUnitIds,
+    })
+      .slice()
+      .sort((a, b) => {
+        // Nearest due date first (descending dueOn among due items) so oldest backlog isn't piled up front
+        const da = a.dueOn || '0000-00-00';
+        const db = b.dueOn || '0000-00-00';
+        if (da !== db) return db > da ? 1 : -1;
+        return 0;
+      });
+
+    for (const rq of reviewQueue) {
+      const unit = unitById.get(rq.unitId);
+      if (!unit) continue;
+      const key = `unit:${pack.packId}:${unit.id}`;
+      const progressId = `${pack.packId}:${unit.id}`;
+      if (excluded.has(key) || excluded.has(progressId) || excluded.has(unit.id) || completedKeys.has(key)) {
+        continue;
+      }
+      const hasQuizWrong = Array.isArray(rq.reasons) && rq.reasons.includes('quiz_wrong');
+      const reason =
+        hasQuizWrong && rq.quizWrongCount > 0
+          ? `誤答 ${rq.quizWrongCount}問`
+          : hasQuizWrong
+            ? 'クイズ復習'
+            : '復習の時期';
+      pushCandidate({
+        tier: 'review',
+        key,
+        trackId: 'exam',
+        ref: { type: 'unit', id: unit.id, packId: pack.packId, title: unit.title },
+        title: unit.title,
+        reason,
+        nextStep: null,
+        unitId: unit.id,
+        unit,
+        ctaLabel: '▶ 始める',
+      });
+    }
+
+    // Tier 5: Next untouched/learning unit in pack order
+    const progressByUnit = new Map();
+    for (const up of unitProgress || []) {
+      if (!up || up.deletedAt) continue;
+      if (up.packId === pack.packId) progressByUnit.set(up.unitId, up);
+    }
+    const subjectOrder = new Map((pack.subjects || []).map((s, idx) => [s.id, idx]));
+    const nextUnits = pack.units
+      .filter((u) => {
+        const key = `unit:${pack.packId}:${u.id}`;
+        const progressId = `${pack.packId}:${u.id}`;
+        if (excluded.has(key) || excluded.has(progressId) || excluded.has(u.id) || completedKeys.has(key)) {
+          return false;
+        }
+        const st = progressByUnit.get(u.id)?.status || 'untouched';
+        return st === 'untouched' || st === 'learning';
+      })
+      .slice()
+      .sort((a, b) => {
+        const sa = subjectOrder.get(a.subject) ?? 99;
+        const sb = subjectOrder.get(b.subject) ?? 99;
+        if (sa !== sb) return sa - sb;
+        return (a.order ?? 0) - (b.order ?? 0);
+      });
+
+    for (const unit of nextUnits.slice(0, 4)) {
+      const key = `unit:${pack.packId}:${unit.id}`;
+      pushCandidate({
+        tier: 'nextUnit',
+        key,
+        trackId: 'exam',
+        ref: { type: 'unit', id: unit.id, packId: pack.packId, title: unit.title },
+        title: unit.title,
+        reason: progressByUnit.get(unit.id)?.status === 'learning' ? '学習中の単元' : '次の未着手単元',
+        nextStep: null,
+        unitId: unit.id,
+        unit,
+        ctaLabel: '▶ 始める',
+      });
+    }
+  }
+
+  // Determine whether today's planned work is all done
+  const hasCompletedToday = completedKeys.size > 0 || Boolean(dayLog?.minLineDone);
+  const hasUrgentOrActive = candidates.some((c) => c.tier !== 'nextUnit');
+  const allDone =
+    !activeSession &&
+    (candidates.length === 0 || (hasCompletedToday && !hasUrgentOrActive && state.preferAllDoneWhenOnlyNext));
+
+  let primary = candidates[0] || null;
+  if (overrideKey) {
+    const matched = candidates.find((c) => c.key === overrideKey);
+    if (matched) primary = matched;
+  }
+
+  return {
+    primary,
+    candidates: candidates.slice(0, 4),
+    swapCandidates: candidates.filter((c) => !primary || c.key !== primary.key).slice(0, 3),
+    allDone,
+    isWelcomeBack,
+    daysSinceLastStudy,
+  };
+}
+
+/**
+ * P1-1: Compute the 7 Mon-Sun week dots for the current week containing todayKey.
+ * States: 'studied' (filled), 'minline' (half), 'empty' (open). Today gets isToday: true.
+ */
+export function computeWeekDots({ sessions = [], dayLogs = [], todayKey, dayStartHour = 4 }) {
+  const todayDate = parseDayKey(todayKey);
+  const dow = todayDate.getDay(); // 0=Sun..6=Sat
+  const offsetToMon = dow === 0 ? -6 : 1 - dow;
+  const monKey = addDays(todayKey, offsetToMon);
+
+  const studiedDays = new Set();
+  for (const s of sessions || []) {
+    if (!s || s.deletedAt) continue;
+    let dk = s.dayKey;
+    if (!dk && (s.endedAt || s.startedAt)) {
+      const d = new Date(s.endedAt || s.startedAt);
+      if (!Number.isNaN(d.getTime())) dk = getDayKey(d, dayStartHour);
+    }
+    if (dk) studiedDays.add(dk);
+  }
+
+  const minLineDays = new Set();
+  for (const dl of dayLogs || []) {
+    if (!dl || dl.deletedAt) continue;
+    if (dl.minLineDone && dl.id) minLineDays.add(dl.id);
+  }
+
+  const labels = ['月', '火', '水', '木', '金', '土', '日'];
+  return labels.map((label, idx) => {
+    const dayKey = addDays(monKey, idx);
+    let state = 'empty';
+    if (studiedDays.has(dayKey)) state = 'studied';
+    else if (minLineDays.has(dayKey)) state = 'minline';
+    return {
+      dayKey,
+      label,
+      state,
+      isToday: dayKey === todayKey,
+    };
+  });
+}
+
+/**
+ * P1-1: Deterministically pick "Today's 1 Question" unit (rotates at 4am via todayKey).
+ * Prefers the top unit in the review queue; falls back to pack units rotated by day.
+ */
+export function pickTodaysQuestion({
+  unitProgress = [],
+  quizAttempts = [],
+  pack = null,
+  todayKey,
+  dayStartHour = 4,
+}) {
+  if (!pack || !Array.isArray(pack.units) || pack.units.length === 0) return null;
+  const validUnitIds = new Set(pack.units.map((u) => u.id));
+  const reviewQueue = computeReviewQueue(unitProgress, todayKey, pack.packId, {
+    quizAttempts,
+    dayStartHour,
+    validUnitIds,
+  });
+
+  let unit = null;
+  let source = 'daily';
+  if (reviewQueue.length > 0) {
+    unit = pack.units.find((u) => u.id === reviewQueue[0].unitId) || null;
+    source = 'review';
+  }
+  if (!unit) {
+    // Rotate deterministically by todayKey (changes at 04:00)
+    let hash = 0;
+    for (let i = 0; i < (todayKey || '').length; i += 1) {
+      hash = (hash * 31 + todayKey.charCodeAt(i)) >>> 0;
+    }
+    unit = pack.units[hash % pack.units.length];
+  }
+  if (!unit) return null;
+  return {
+    dayKey: todayKey,
+    unitId: unit.id,
+    title: unit.title,
+    source,
+    unit,
+  };
 }

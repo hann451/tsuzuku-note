@@ -11,7 +11,25 @@
   "disclaimer": "非公式のパックです。試験実施団体とは関係ありません。合格を保証するものではありません。",
   "defaultLinks": {
     "guideBase": "https://hann451.github.io/fe-exam-site/learn.html",
-    "quizBase": "https://hann451.github.io/fe-exam-site/quiz.html"
+    "quizBase": "https://hann451.github.io/fe-exam-site/quiz.html",
+    "animBase": "https://hann451.github.io/fe-exam-site/anim/"
+  },
+  "quizSources": {
+    "fe-site": {
+      "label": "FE学習サイト",
+      "kind": "original",
+      "retry": "ids"
+    },
+    "space": {
+      "label": "クイズスペース",
+      "kind": "original",
+      "retry": "none"
+    },
+    "official": {
+      "label": "公式過去問",
+      "kind": "official",
+      "retry": "none"
+    }
   },
   "defaultMinLine": {
     "label": "科目A 5問",
@@ -375,7 +393,7 @@
       "links": [
         {
           "type": "guide",
-          "label": "第2章 コンピュータシステムを開く（単元の解説なし）",
+          "label": "関連解説（第2章 コンピュータシステム）",
           "href": "{guideBase}#fe-a-0402"
         },
         {
