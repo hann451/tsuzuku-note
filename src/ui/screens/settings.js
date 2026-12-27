@@ -6,6 +6,11 @@ import {
 } from '../../content/loader.js';
 import { formatTimeHHMM } from '../../domain/daykey.js';
 import {
+  isSyncPayloadStale,
+  normalizeSyncUrl,
+  runDeadlineSync,
+} from '../../domain/deadline-sync.js';
+import {
   importBackupText,
   prepareExportPackage,
   runPreparedExport,
@@ -144,6 +149,65 @@ function formatExportTimestamp(iso) {
   return `${y}-${m}-${day} ${formatTimeHHMM(d)}`;
 }
 
+function formatSyncTimestamp(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day} ${formatTimeHHMM(d)}`;
+}
+
+function extractUrlHostname(rawUrl) {
+  const safe = normalizeSyncUrl(rawUrl);
+  if (!safe) return null;
+  try {
+    return new URL(safe).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+function formatSyncFailReason(code, httpStatus = null) {
+  if (code === 'http' && httpStatus) {
+    return t('settings.deadlineSyncFail_httpStatus', { status: httpStatus });
+  }
+  const key = `settings.deadlineSyncFail_${code}`;
+  const msg = t(key);
+  return msg === key ? t('settings.deadlineSyncFail_network') : msg;
+}
+
+function formatSyncResultToast(res) {
+  if (!res) {
+    return t('settings.deadlineSyncFailPrefix', {
+      reason: t('settings.deadlineSyncFail_network'),
+    });
+  }
+  if (res.ok) {
+    if (res.code === 'auth_expired') {
+      return t('settings.deadlineSyncAuthExpired');
+    }
+    const st = res.stats || {};
+    const parts = [];
+    if (st.added > 0) parts.push(t('settings.deadlineSyncToastAdded', { count: st.added }));
+    if (st.updated > 0) parts.push(t('settings.deadlineSyncToastUpdated', { count: st.updated }));
+    if (st.completed > 0) {
+      parts.push(t('settings.deadlineSyncToastCompleted', { count: st.completed }));
+    }
+    if (st.reopened > 0) {
+      parts.push(t('settings.deadlineSyncToastReopened', { count: st.reopened }));
+    }
+    if (parts.length === 0) {
+      return t('settings.deadlineSyncToastNoChange');
+    }
+    return t('settings.deadlineSyncToastOk', { summary: parts.join('・') });
+  }
+  return t('settings.deadlineSyncFailPrefix', {
+    reason: formatSyncFailReason(res.code, res.httpStatus),
+  });
+}
+
 /**
  * Render Settings & Data Import/Export tab (Design 1-7, 4-2, UX §11).
  * Progressive disclosure: compact summary rows that open sheets for editing.
@@ -156,6 +220,7 @@ export function renderSettingsScreen(
     isCustomPack = false,
     onPackChanged,
     onThemeChanged,
+    onSyncNow = null,
     onNavigate,
     onRefresh,
   }
@@ -444,6 +509,226 @@ export function renderSettingsScreen(
         { unset: wtSum === 0 }
       )
     );
+
+    page.appendChild(sec);
+  }
+
+  // 1.5 WebClass連携 (Deadline auto-sync via tailnet HTTPS JSON)
+  {
+    const { sec, card } = createGroup(t('settings.groupDeadlineSync'));
+    const syncUrl = normalizeSyncUrl(settings.deadlineSync?.url);
+    const syncHost = extractUrlHostname(syncUrl);
+    const syncMeta = meta?.deadlineSync || null;
+    const executeSyncNow = () =>
+      onSyncNow ? onSyncNow() : runDeadlineSync({ store, reason: 'manual' });
+
+    // Row 1: 同期URL ›
+    card.appendChild(
+      createLinkRow(
+        t('settings.deadlineSyncUrl'),
+        syncHost || t('settings.weeklyTargetPlaceholder'),
+        () => {
+          let dirty = false;
+          let savedUrl = normalizeSyncUrl(store.snapshot().settings?.deadlineSync?.url);
+          let needsSyncOnClose = false;
+          let syncedViaSubmit = false;
+          openSheet({
+            title: t('settings.deadlineSyncUrl'),
+            onClose: () => {
+              if (needsSyncOnClose && !syncedViaSubmit && savedUrl) {
+                executeSyncNow()
+                  .then((res) => {
+                    showToast(formatSyncResultToast(res));
+                    onRefresh();
+                  })
+                  .catch(() => onRefresh());
+                return;
+              }
+              if (dirty) onRefresh();
+            },
+            content: ({ close }) => {
+              const form = document.createElement('form');
+              form.className = 'sheet-actions-col';
+              form.style.gap = '16px';
+              form.noValidate = true;
+
+              const urlInput = document.createElement('input');
+              urlInput.id = 'set-deadline-sync-url';
+              urlInput.type = 'url';
+              urlInput.className = 'text-input';
+              urlInput.placeholder = t('settings.deadlineSyncUrlPlaceholder');
+              urlInput.value = savedUrl || '';
+
+              form.appendChild(
+                createFieldRow('set-deadline-sync-url', t('settings.deadlineSyncUrl'), urlInput, {
+                  hint: t('settings.deadlineSyncUrlHint'),
+                })
+              );
+
+              const btnRow = document.createElement('div');
+              btnRow.className = 'detail-btn-row';
+
+              const saveBtn = document.createElement('button');
+              saveBtn.type = 'submit';
+              saveBtn.className = 'btn btn-primary pressable';
+              saveBtn.textContent = t('settings.deadlineSyncUrlSave');
+
+              const clearBtn = document.createElement('button');
+              clearBtn.type = 'button';
+              clearBtn.className = 'btn btn-secondary pressable';
+              clearBtn.textContent = t('settings.deadlineSyncUrlClear');
+
+              async function saveUrlValue(rawValue) {
+                const trimmed = String(rawValue || '').trim();
+                if (!trimmed) {
+                  if (savedUrl === null) return { ok: true, cleared: false, url: null };
+                  savedUrl = null;
+                  urlInput.value = '';
+                  dirty = true;
+                  needsSyncOnClose = false;
+                  await patchNestedSetting('deadlineSync', { url: null }, { refresh: false, toast: true });
+                  return { ok: true, cleared: true, url: null };
+                }
+
+                const safeUrl = normalizeSyncUrl(trimmed);
+                if (!safeUrl) {
+                  showToast(t('settings.toastInvalidUrl'));
+                  return { ok: false, cleared: false, url: null };
+                }
+
+                const changed = safeUrl !== savedUrl;
+                savedUrl = safeUrl;
+                urlInput.value = safeUrl;
+                if (changed) {
+                  dirty = true;
+                  needsSyncOnClose = true;
+                  await patchNestedSetting(
+                    'deadlineSync',
+                    { url: safeUrl },
+                    { refresh: false, toast: false }
+                  );
+                }
+                return { ok: true, cleared: false, changed, url: safeUrl };
+              }
+
+              urlInput.addEventListener('change', () => {
+                saveUrlValue(urlInput.value);
+              });
+
+              clearBtn.addEventListener('click', async () => {
+                urlInput.value = '';
+                await saveUrlValue('');
+              });
+
+              form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const res = await saveUrlValue(urlInput.value);
+                if (!res.ok) return;
+                if (!res.url) {
+                  dirty = false;
+                  close('cleared');
+                  onRefresh();
+                  return;
+                }
+                syncedViaSubmit = true;
+                needsSyncOnClose = false;
+                dirty = false;
+                close('saved');
+                const syncRes = await executeSyncNow();
+                showToast(formatSyncResultToast(syncRes));
+                onRefresh();
+              });
+
+              btnRow.append(saveBtn, clearBtn);
+              form.appendChild(btnRow);
+              return form;
+            },
+          });
+        },
+        { unset: !syncHost }
+      )
+    );
+
+    // Row 2: 今すぐ同期
+    const syncNowWrap = document.createElement('div');
+    syncNowWrap.className = 'settings-field-row';
+    const syncNowBtn = document.createElement('button');
+    syncNowBtn.type = 'button';
+    syncNowBtn.className = 'btn btn-secondary btn-lg pressable';
+    syncNowBtn.textContent = t('settings.deadlineSyncNow');
+    syncNowBtn.disabled = !syncUrl;
+    let syncingNow = false;
+    syncNowBtn.addEventListener('click', async () => {
+      if (syncingNow || !syncUrl) return;
+      syncingNow = true;
+      syncNowBtn.disabled = true;
+      syncNowBtn.textContent = t('settings.deadlineSyncRunning');
+      try {
+        const res = await executeSyncNow();
+        showToast(formatSyncResultToast(res));
+      } catch {
+        showToast(
+          t('settings.deadlineSyncFailPrefix', {
+            reason: t('settings.deadlineSyncFail_network'),
+          })
+        );
+      } finally {
+        syncingNow = false;
+        onRefresh();
+      }
+    });
+    syncNowWrap.appendChild(syncNowBtn);
+    card.appendChild(syncNowWrap);
+
+    // Row 3: 最終同期
+    const statusBox = document.createElement('div');
+    statusBox.className = 'settings-sync-status';
+
+    const mainStatus = document.createElement('span');
+    mainStatus.className = 't-subhead tabular';
+
+    const attemptTs = formatSyncTimestamp(syncMeta?.lastAttemptAt);
+    if (!attemptTs) {
+      mainStatus.textContent = t('settings.deadlineSyncNever');
+      mainStatus.style.color = 'var(--ink-3)';
+      statusBox.appendChild(mainStatus);
+    } else if (syncMeta.lastResult === 'ok') {
+      mainStatus.textContent = `${attemptTs} ${t('settings.deadlineSyncOk')}`;
+      statusBox.appendChild(mainStatus);
+    } else if (syncMeta.lastResult === 'auth_expired') {
+      mainStatus.textContent = `${attemptTs} ${t('settings.deadlineSyncAuthExpiredShort')}`;
+      mainStatus.classList.add('settings-sync-warn');
+      statusBox.appendChild(mainStatus);
+    } else {
+      const failReason = formatSyncFailReason(syncMeta.lastResult, syncMeta.lastHttpStatus);
+      mainStatus.textContent = `${attemptTs} ${t('settings.deadlineSyncFailPrefix', { reason: failReason })}`;
+      mainStatus.classList.add('settings-sync-warn');
+      statusBox.appendChild(mainStatus);
+
+      const prevSuccessTs = formatSyncTimestamp(syncMeta.lastSuccessAt);
+      if (prevSuccessTs) {
+        const showingEl = document.createElement('span');
+        showingEl.className = 't-footnote tabular';
+        showingEl.textContent = t('settings.deadlineSyncShowingData', { date: prevSuccessTs });
+        statusBox.appendChild(showingEl);
+      }
+    }
+
+    card.appendChild(createSettingRow(t('settings.deadlineSyncLast'), statusBox));
+
+    if (syncMeta?.lastAuthStatus && syncMeta.lastAuthStatus !== 'ok') {
+      const authWarn = document.createElement('p');
+      authWarn.className = 'settings-card-footnote t-footnote settings-sync-warn';
+      authWarn.textContent = t('settings.deadlineSyncAuthExpired');
+      card.appendChild(authWarn);
+    }
+
+    if (isSyncPayloadStale(syncMeta)) {
+      const staleWarn = document.createElement('p');
+      staleWarn.className = 'settings-card-footnote t-footnote';
+      staleWarn.textContent = t('settings.deadlineSyncDataStale');
+      card.appendChild(staleWarn);
+    }
 
     page.appendChild(sec);
   }

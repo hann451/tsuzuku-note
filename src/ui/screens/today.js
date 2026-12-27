@@ -18,6 +18,7 @@ import {
   isBeforeDayStart,
 } from '../../domain/daykey.js';
 import { summarizeDemoData } from '../../domain/demo.js';
+import { formatDueTimeForTask } from '../../domain/deadline-sync.js';
 import { createId } from '../../domain/id.js';
 import { prepareExportPackage, runPreparedExport } from '../../domain/export.js';
 import { countQuizAttemptsOnDay, MIN_LINE_QUIZ_THRESHOLD } from '../../domain/quiz.js';
@@ -1579,15 +1580,32 @@ export function renderTodayScreen(
           textWrap.appendChild(titleEl);
 
           // Subtitle with inline badge first (UX §6, §7 T10)
-          const hasBadge = item.badge === 'overdue' || item.badge === 'dueToday';
+          const remoteStatus = item.task?.sync?.remoteStatus || null;
+          const hasResubBadge = remoteStatus === 'resubmission_required';
+          const hasUnverifiedBadge = remoteStatus === 'unverified_exam';
+          const hasDueBadge = item.badge === 'overdue' || item.badge === 'dueToday';
+          const hasBadge = hasDueBadge || hasResubBadge || hasUnverifiedBadge;
           const dateParts = [];
-          if (item.dueOn) dateParts.push(formatShortDateJa(item.dueOn));
-          if (!hasBadge && typeof item.daysLeft === 'number') {
+          if (item.dueOn) {
+            const shortDate = formatShortDateJa(item.dueOn);
+            const dueTime = formatDueTimeForTask(item.task?.dueAt, item.dueOn);
+            dateParts.push(dueTime ? `${shortDate} ${dueTime}` : shortDate);
+          }
+          if (!hasDueBadge && typeof item.daysLeft === 'number') {
             dateParts.push(t('today.daysLeft', { days: item.daysLeft }));
+          }
+          if (item.task?.sync?.missingSince) {
+            dateParts.push(t('sync.missingNote'));
           }
           if (hasBadge || dateParts.length > 0) {
             const subEl = document.createElement('span');
             subEl.className = 'row-subtitle tabular';
+            if (hasResubBadge) {
+              const b = document.createElement('span');
+              b.className = 'badge badge--danger';
+              b.textContent = t('sync.badgeResubmission');
+              subEl.appendChild(b);
+            }
             if (item.badge === 'overdue') {
               const b = document.createElement('span');
               b.className = 'badge badge--solid';
@@ -1597,6 +1615,12 @@ export function renderTodayScreen(
               const b = document.createElement('span');
               b.className = 'badge badge--outline';
               b.textContent = t('today.badgeDueToday');
+              subEl.appendChild(b);
+            }
+            if (hasUnverifiedBadge) {
+              const b = document.createElement('span');
+              b.className = 'badge badge--outline';
+              b.textContent = t('sync.badgeUnverifiedExam');
               subEl.appendChild(b);
             }
             if (dateParts.length > 0) {

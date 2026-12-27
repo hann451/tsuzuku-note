@@ -13,6 +13,7 @@ export function createRow({
   metaText = null,
   metaIsBadge = false,
   metaBadgeSolid = false,
+  metaBadgeDanger = false,
   showCheck = true,
   checked = false,
   checkAriaLabel = '',
@@ -85,9 +86,13 @@ export function createRow({
     if (metaText) {
       const mText = document.createElement('span');
       if (metaIsBadge) {
-        mText.className = metaBadgeSolid
-          ? 'row-meta-badge badge--solid'
-          : 'row-meta-badge';
+        if (metaBadgeDanger) {
+          mText.className = 'row-meta-badge badge--danger';
+        } else if (metaBadgeSolid) {
+          mText.className = 'row-meta-badge badge--solid';
+        } else {
+          mText.className = 'row-meta-badge';
+        }
       }
       mText.textContent = metaText;
       meta.appendChild(mText);

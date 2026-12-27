@@ -9,7 +9,7 @@
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-7030a5c2cb';
+const SHELL_CACHE = 'shell-e69bdf74d6';
 const CONTENT_CACHE = 'content-d025cdd3ad';
 
 const SHELL_ASSETS = [
@@ -24,6 +24,7 @@ const SHELL_ASSETS = [
   './icons/512.png',
   './src/content/loader.js',
   './src/domain/daykey.js',
+  './src/domain/deadline-sync.js',
   './src/domain/demo.js',
   './src/domain/export.js',
   './src/domain/id.js',

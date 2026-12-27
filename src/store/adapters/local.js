@@ -22,6 +22,7 @@ export function createDefaultSettings() {
     examDate: null,
     minLine: { label: null, minutes: 5, url: null },
     links: { quizBase: null, guideBase: null, obsidianVault: null },
+    deadlineSync: { url: null },
     session: { staleMin: 120, autoClockOnLandscape: true, keepScreenAwake: false },
     dayStartHour: 4,
     theme: 'system',

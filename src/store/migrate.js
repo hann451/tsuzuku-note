@@ -1,4 +1,4 @@
-import { sanitizeAllowedHref, validatePack } from '../content/loader.js';
+import { sanitizeAllowedHref, sanitizeHttpsHref, validatePack } from '../content/loader.js';
 
 export const CURRENT_SCHEMA_VERSION = 2;
 
@@ -37,6 +37,12 @@ function sanitizeSettingsLinks(settings) {
     next.minLine = {
       ...next.minLine,
       url: sanitizeAllowedHref(next.minLine.url),
+    };
+  }
+  if (next.deadlineSync && typeof next.deadlineSync === 'object') {
+    next.deadlineSync = {
+      ...next.deadlineSync,
+      url: sanitizeHttpsHref(next.deadlineSync.url),
     };
   }
   return next;

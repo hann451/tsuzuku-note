@@ -6,6 +6,7 @@ import {
   shouldRerenderOnVisible,
 } from './domain/daykey.js';
 import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
+import { runDeadlineSync, shouldAutoSyncOnVisible } from './domain/deadline-sync.js';
 import { createId } from './domain/id.js';
 import { QUIZ_LOG_KEY, QUIZ_WRONG_KEY, syncQuizAttemptsFromSameOrigin } from './domain/quiz.js';
 import { detectStaleSession } from './domain/session.js';
@@ -396,6 +397,7 @@ function renderRoute(route) {
       onThemeChanged: (theme) => {
         applyTheme(theme);
       },
+      onSyncNow: () => runDeadlineSync({ store, reason: 'manual' }),
       onNavigate: (path) => navigate(path),
       onRefresh: () => renderCurrentRoute(),
     });
@@ -467,10 +469,32 @@ async function syncExternalQuizLogs({ rerender = false } = {}) {
   }
 }
 
+const SYNC_RERENDER_ROUTES = new Set(['/today', '/plan', '/settings']);
+
+function kickDeadlineSync(reason) {
+  runDeadlineSync({ store, reason })
+    .then((res) => {
+      if (!res?.changed) return;
+      const route = router ? router.getCurrent() : null;
+      if (!SYNC_RERENDER_ROUTES.has(route)) return;
+      if (document.querySelector('dialog[open]:not(.is-closing)')) return;
+      renderCurrentRoute();
+    })
+    .catch(() => {
+      // Silent failure: keep previous data without toast or console warning
+    });
+}
+
 function handleAppVisible() {
   if (document.visibilityState !== 'visible') return;
   syncExternalQuizLogs({ rerender: true });
   const snap = store.snapshot();
+  if (
+    snap.settings?.deadlineSync?.url &&
+    shouldAutoSyncOnVisible(snap.meta?.deadlineSync, Date.now())
+  ) {
+    kickDeadlineSync('visible');
+  }
   const dayStartHour = snap.settings?.dayStartHour ?? 4;
   if (
     shouldRerenderOnVisible({
@@ -510,6 +534,7 @@ async function bootstrap() {
 
   // Global stale session check on startup and whenever returning to foreground (Design 1-2)
   checkGlobalStaleSession();
+  kickDeadlineSync('startup');
   document.addEventListener('visibilitychange', () => {
     handleAppVisible();
     checkSwUpdateOnVisible();

@@ -1,10 +1,11 @@
-import { sanitizeAllowedHref } from '../../content/loader.js';
+import { sanitizeAllowedHref, sanitizeHttpsHref } from '../../content/loader.js';
 import {
   diffDays,
   formatLocalISO,
   formatShortDateJa,
   getCalendarDayKey,
 } from '../../domain/daykey.js';
+import { formatDueTimeForTask } from '../../domain/deadline-sync.js';
 import {
   computeDailyPaceMin,
   groupAssignments,
@@ -33,21 +34,40 @@ function isSplitLayout() {
   return globalThis.matchMedia?.('(min-width: 600px)')?.matches ?? false;
 }
 
-function buildAssignmentSubtitle(task, todayKey) {
+function buildAssignmentSubtitle(
+  task,
+  todayKey,
+  { badgeTakenByResub = false, badgeTakenByDue = false } = {}
+) {
   const parts = [];
+  if (task.sync?.courseName) {
+    parts.push(task.sync.courseName);
+  }
   if (task.dueOn) {
     const diff = diffDays(todayKey, task.dueOn);
     const shortDate = formatShortDateJa(task.dueOn);
+    const dueTime = formatDueTimeForTask(task.dueAt, task.dueOn);
+    const dateLabel = dueTime ? `${shortDate} ${dueTime}` : shortDate;
     // UX §8 P1: When overdue or dueToday, subtitle shows date only; right badge communicates status
-    if (diff <= 0) {
-      parts.push(shortDate);
+    if (diff < 0 && badgeTakenByResub) {
+      parts.push(`${dateLabel} ${t('today.badgeOverdue')}`);
+    } else if (diff === 0 && badgeTakenByResub) {
+      parts.push(`${dateLabel} ${t('today.badgeDueToday')}`);
+    } else if (diff <= 0) {
+      parts.push(dateLabel);
     } else {
-      parts.push(`${shortDate} ${t('today.daysLeft', { days: diff })}`);
+      parts.push(`${dateLabel} ${t('today.daysLeft', { days: diff })}`);
     }
   }
   const pace = computeDailyPaceMin(task.estimateMin, todayKey, task.dueOn);
   if (pace != null) {
     parts.push(t('plan.dailyPace', { minutes: pace }));
+  }
+  if (task.status !== 'done' && task.sync?.remoteStatus === 'unverified_exam' && badgeTakenByDue) {
+    parts.push(t('sync.unverifiedExamNote'));
+  }
+  if (task.status !== 'done' && task.sync?.missingSince) {
+    parts.push(t('sync.missingNote'));
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }
@@ -88,6 +108,52 @@ function createTaskDetailContent({
     paceNote.className = 'pace-line tabular';
     paceNote.textContent = `${formatShortDateJa(task.dueOn)} · ${t('plan.dailyPace', { minutes: pace })}`;
     form.appendChild(paceNote);
+  }
+
+  // ①-b Read-only WebClass sync notice / external link (does not affect form save fields)
+  if (task.sync?.source === 'webclass') {
+    const remoteStatus = task.sync.remoteStatus || null;
+    const notices = [];
+    if (task.status !== 'done' && remoteStatus === 'resubmission_required') {
+      notices.push(t('sync.resubmissionBanner'));
+    } else if (task.status !== 'done' && remoteStatus === 'unverified_exam') {
+      notices.push(t('sync.unverifiedExamBanner'));
+    }
+    if (task.status !== 'done' && task.sync.missingSince) {
+      notices.push(t('sync.missingBanner'));
+    }
+    const safeWebClassHref = sanitizeHttpsHref(task.links?.external);
+    if (notices.length > 0 || safeWebClassHref) {
+      const noteBox = document.createElement('div');
+      noteBox.className = `sync-detail-note${
+        task.status !== 'done' && remoteStatus === 'resubmission_required'
+          ? ' sync-detail-note--danger'
+          : ''
+      }`;
+      if (task.sync.courseName) {
+        const courseEl = document.createElement('strong');
+        courseEl.textContent = task.sync.courseName;
+        noteBox.appendChild(courseEl);
+      }
+      for (const msg of notices) {
+        const p = document.createElement('span');
+        p.textContent = msg;
+        noteBox.appendChild(p);
+      }
+      if (safeWebClassHref) {
+        const a = document.createElement('a');
+        a.className = 'session-link-btn pressable pressable-surface';
+        a.href = safeWebClassHref;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.append(
+          document.createTextNode(t('sync.openWebClass')),
+          createIcon('arrow-up-right', { size: 16 })
+        );
+        noteBox.appendChild(a);
+      }
+      form.appendChild(noteBox);
+    }
   }
 
   // ② Title
@@ -460,20 +526,37 @@ export function renderPlanScreen(
     let metaText = null;
     let metaIsBadge = false;
     let metaBadgeSolid = false;
+    let metaBadgeDanger = false;
 
     if (isAssignment) {
-      subtitle = buildAssignmentSubtitle(task, todayKey);
-      if (task.status !== 'done' && task.dueOn) {
-        const diff = diffDays(todayKey, task.dueOn);
-        if (diff < 0) {
+      const remoteStatus = task.sync?.remoteStatus || null;
+      const diff = task.dueOn ? diffDays(todayKey, task.dueOn) : null;
+      let badgeTakenByResub = false;
+      let badgeTakenByDue = false;
+      if (task.status !== 'done') {
+        if (remoteStatus === 'resubmission_required') {
+          metaText = t('sync.badgeResubmission');
+          metaIsBadge = true;
+          metaBadgeDanger = true;
+          badgeTakenByResub = true;
+        } else if (diff != null && diff < 0) {
           metaText = t('today.badgeOverdue');
           metaIsBadge = true;
           metaBadgeSolid = true;
+          badgeTakenByDue = true;
         } else if (diff === 0) {
           metaText = t('today.badgeDueToday');
           metaIsBadge = true;
+          badgeTakenByDue = true;
+        } else if (remoteStatus === 'unverified_exam') {
+          metaText = t('sync.badgeUnverifiedExam');
+          metaIsBadge = true;
         }
       }
+      subtitle = buildAssignmentSubtitle(task, todayKey, {
+        badgeTakenByResub,
+        badgeTakenByDue,
+      });
     } else {
       subtitle = task.nextStep || null;
     }
@@ -486,6 +569,7 @@ export function renderPlanScreen(
       metaText,
       metaIsBadge,
       metaBadgeSolid,
+      metaBadgeDanger,
       checked: task.status === 'done',
       checkAriaLabel: t('today.checkAria', { title: task.title }),
       onClick: () => openTaskDetail(task),
