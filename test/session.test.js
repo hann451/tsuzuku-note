@@ -3,9 +3,28 @@ import assert from 'node:assert/strict';
 import {
   computeActiveElapsedMs,
   detectStaleSession,
+  discardActiveSession,
   isCompactLandscape,
   resolveSessionContext,
 } from '../src/domain/session.js';
+import { createLocalAdapter } from '../src/store/adapters/local.js';
+import { createStore } from '../src/store/index.js';
+
+function createMemoryStore() {
+  const map = new Map();
+  const storage = {
+    getItem(k) {
+      return map.has(k) ? map.get(k) : null;
+    },
+    setItem(k, v) {
+      map.set(k, String(v));
+    },
+    removeItem(k) {
+      map.delete(k);
+    },
+  };
+  return createStore(createLocalAdapter({ storage }));
+}
 
 test('computeActiveElapsedMs: handles running, paused, resumed, and backward clock safely', () => {
   const start = 1_700_000_000_000;
@@ -150,4 +169,55 @@ test('Brief 6: resolveSessionContext resolves unit status, estimatedMin, previou
   assert.equal(taskCtx.estimatedMin, 90);
   assert.equal(taskCtx.prevNextStep, '先行研究の表3を読む');
   assert.equal(taskCtx.prevPosition, 'Section 3.2');
+});
+
+test('Brief 7 #3: discardActiveSession clears activeSession without saving any record or mutating existing data', async () => {
+  const store = createMemoryStore();
+  await store.init();
+
+  await store.put('tasks', {
+    id: 't_existing',
+    trackId: 'assignment',
+    title: '既存課題',
+    status: 'open',
+    dueOn: '2026-12-28',
+  });
+  await store.put('sessions', {
+    id: 's_existing',
+    trackId: 'assignment',
+    ref: { type: 'task', id: 't_existing' },
+    startedAt: '2026-12-26T10:00:00+09:00',
+    endedAt: '2026-12-26T10:20:00+09:00',
+    pausedMs: 0,
+    dayKey: '2026-12-26',
+  });
+
+  await store.setActiveSession({
+    id: 's_accidental',
+    trackId: 'assignment',
+    ref: { type: 'task', id: 't_existing', title: '既存課題' },
+    startedAt: '2026-12-27T01:00:00+09:00',
+    startedAtMs: Date.now() - 5000,
+    pausedMs: 0,
+    pauses: [],
+    pausedAtMs: null,
+    lastActivityAtMs: Date.now(),
+  });
+
+  const res = await discardActiveSession(store);
+  assert.equal(res.discarded, true);
+  assert.equal(res.sessionId, 's_accidental');
+  assert.equal(store.getActiveSession(), null);
+
+  // No <1 min session record written; existing records completely untouched
+  const sessions = await store.list('sessions', { includeDeleted: true });
+  assert.deepEqual(sessions.map((s) => s.id), ['s_existing']);
+  const tasks = await store.list('tasks');
+  assert.equal(tasks.length, 1);
+  assert.equal(tasks[0].status, 'open');
+  assert.equal((await store.list('dayLogs')).length, 0);
+
+  // Calling discard when nothing is active is a safe no-op
+  const noop = await discardActiveSession(store);
+  assert.deepEqual(noop, { discarded: false, sessionId: null });
 });

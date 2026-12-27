@@ -6,8 +6,10 @@ import {
   formatDurationJa,
   formatElapsed,
   formatSessionDurationJa,
+  getCalendarDayKey,
   getDayKey,
   getDurationMinutesFloor,
+  isBeforeDayStart,
 } from '../src/domain/daykey.js';
 import { getSessionDurationMin } from '../src/domain/today.js';
 
@@ -17,6 +19,14 @@ test('daykey: 03:59 belongs to previous day and 04:00 starts current day', () =>
 
   assert.equal(getDayKey(beforeCutoff, 4), '2026-12-25');
   assert.equal(getDayKey(atCutoff, 4), '2026-12-26');
+  assert.equal(getCalendarDayKey(beforeCutoff), '2026-12-26');
+  assert.equal(getCalendarDayKey(atCutoff), '2026-12-26');
+  assert.equal(isBeforeDayStart(new Date(2026, 11, 27, 0, 0, 0), 4), true);
+  assert.equal(isBeforeDayStart(new Date(2026, 11, 27, 1, 6, 0), 4), true);
+  assert.equal(isBeforeDayStart(new Date(2026, 11, 27, 3, 59, 59), 4), true);
+  assert.equal(isBeforeDayStart(new Date(2026, 11, 27, 4, 0, 0), 4), false);
+  assert.equal(isBeforeDayStart(new Date(2026, 11, 27, 23, 59, 0), 4), false);
+  assert.equal(isBeforeDayStart(new Date(2026, 11, 27, 1, 0, 0), 0), false);
 });
 
 test('daykey: crosses month-end, non-leap Feb, leap Feb, and year-end boundaries', () => {

@@ -17,17 +17,33 @@ import {
 import { applyReviewRating } from '../../domain/review.js';
 import {
   computeActiveElapsedMs,
+  discardActiveSession,
   isCompactLandscape,
   resolveSessionContext,
 } from '../../domain/session.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
-import { openSheet } from '../components/sheet.js';
+import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
 import { renderClockMode } from './clock.js';
 
 let staleSheetOpen = false;
+
+function confirmDiscardActiveSession({ store, onDiscarded, closeParentSheet = null }) {
+  openAlertDialog({
+    title: t('session.discardConfirmTitle'),
+    body: t('session.discardConfirmBody'),
+    confirmLabel: t('session.discardConfirmOk'),
+    cancelLabel: t('session.discardConfirmCancel'),
+    onConfirm: async () => {
+      await discardActiveSession(store);
+      if (closeParentSheet) closeParentSheet('discarded');
+      if (onDiscarded) onDiscarded();
+      showToast(t('session.toastDiscarded'));
+    },
+  });
+}
 
 /**
  * Open the Stale Session confirmation sheet (Design 1-2) from any route.
@@ -107,6 +123,7 @@ export function openReflectionSheet({
   initialMarkDone = false,
   onSaved,
   onUndo = null,
+  onDiscard = null,
   onCancel = null,
 }) {
   const snap = store.snapshot();
@@ -130,7 +147,7 @@ export function openReflectionSheet({
     }),
     dismissible: true,
     onClose: (reason) => {
-      if (reason !== 'saved' && onCancel) onCancel();
+      if (reason !== 'saved' && reason !== 'discarded' && onCancel) onCancel();
     },
     content: ({ close }) => {
       const wrap = document.createElement('div');
@@ -435,16 +452,33 @@ export function openReflectionSheet({
       });
       wrap.appendChild(ratingGrid);
 
-      const skipWrap = document.createElement('div');
-      skipWrap.className = 'reflect-skip-wrap';
+      const footerWrap = document.createElement('div');
+      footerWrap.className = 'reflect-footer-actions';
+
+      if (onDiscard) {
+        const discardLink = document.createElement('button');
+        discardLink.type = 'button';
+        discardLink.className = 'text-link-btn text-link-btn--danger pressable';
+        discardLink.textContent = t('session.discard');
+        discardLink.addEventListener('click', () => {
+          confirmDiscardActiveSession({
+            store,
+            onDiscarded: onDiscard,
+            closeParentSheet: close,
+          });
+        });
+        saveButtons.push(discardLink);
+        footerWrap.appendChild(discardLink);
+      }
+
       const skipBtn = document.createElement('button');
       skipBtn.type = 'button';
       skipBtn.className = 'text-link-btn pressable';
       skipBtn.textContent = t('session.reflectSkipRating');
       skipBtn.addEventListener('click', () => saveWithRating(null));
       saveButtons.push(skipBtn);
-      skipWrap.appendChild(skipBtn);
-      wrap.appendChild(skipWrap);
+      footerWrap.appendChild(skipBtn);
+      wrap.appendChild(footerWrap);
 
       setTimeout(() => nextInput.focus(), 60);
       return wrap;
@@ -465,9 +499,11 @@ export function renderSessionScreen(
     onTogglePause,
     onTouchActivity,
     onSessionFinished,
+    onSessionDiscarded = null,
     onSessionUndone = null,
   }
 ) {
+  const handleDiscarded = onSessionDiscarded || onSessionFinished || onMinimize;
   const snap = store.snapshot();
   const activeSession = snap.activeSession;
   const settings = snap.settings || {};
@@ -700,7 +736,7 @@ export function renderSessionScreen(
 
   sessionBody.appendChild(center);
 
-  // 3. Controls: Primary Pause/Resume (56px), Secondary End
+  // 3. Controls: Primary Pause/Resume (56px), Secondary End + Discard (with confirm)
   const controls = document.createElement('div');
   controls.className = 'session-controls';
 
@@ -708,10 +744,18 @@ export function renderSessionScreen(
   pauseBtn.type = 'button';
   pauseBtn.className = 'btn btn-primary btn-lg pressable';
 
+  const secondaryRow = document.createElement('div');
+  secondaryRow.className = 'session-secondary-actions';
+
   const endBtn = document.createElement('button');
   endBtn.type = 'button';
   endBtn.className = 'session-end-btn pressable';
   endBtn.textContent = t('session.end');
+
+  const discardBtn = document.createElement('button');
+  discardBtn.type = 'button';
+  discardBtn.className = 'session-discard-btn pressable';
+  discardBtn.textContent = t('session.discard');
 
   function getLatestSession() {
     return store.getActiveSession() || activeSession;
@@ -747,10 +791,19 @@ export function renderSessionScreen(
       pack,
       onSaved: onSessionFinished,
       onUndo: onSessionUndone,
+      onDiscard: handleDiscarded,
     });
   });
 
-  controls.append(pauseBtn, endBtn);
+  discardBtn.addEventListener('click', () => {
+    confirmDiscardActiveSession({
+      store,
+      onDiscarded: handleDiscarded,
+    });
+  });
+
+  secondaryRow.append(endBtn, discardBtn);
+  controls.append(pauseBtn, secondaryRow);
   sessionBody.appendChild(controls);
   screen.appendChild(sessionBody);
   container.appendChild(screen);
@@ -797,6 +850,7 @@ export function renderSessionScreen(
           pack,
           onSaved: onSessionFinished,
           onUndo: onSessionUndone,
+          onDiscard: handleDiscarded,
         });
       },
     });

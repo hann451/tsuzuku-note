@@ -1,6 +1,6 @@
 import { loadPack } from './content/loader.js';
-import { formatLocalISO, getDayKey } from './domain/daykey.js';
-import { clearDemoData, seedDemoIfNeeded } from './domain/demo.js';
+import { formatLocalISO, getCalendarDayKey, getDayKey } from './domain/daykey.js';
+import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { createId } from './domain/id.js';
 import { detectStaleSession } from './domain/session.js';
 import { t } from './i18n/ja.js';
@@ -25,6 +25,7 @@ let router = null;
 let waitingSw = null;
 let swReloading = false;
 let lastRenderedDayKey = null;
+let lastRenderedCalendarDayKey = null;
 
 function applyTheme(theme = 'system') {
   const root = document.documentElement;
@@ -198,7 +199,9 @@ function renderRoute(route) {
   const snap = store.snapshot();
   const settings = snap.settings || {};
   const activeSession = snap.activeSession;
-  lastRenderedDayKey = getDayKey(new Date(), settings.dayStartHour ?? 4);
+  const nowForRoute = new Date();
+  lastRenderedDayKey = getDayKey(nowForRoute, settings.dayStartHour ?? 4);
+  lastRenderedCalendarDayKey = getCalendarDayKey(nowForRoute);
 
   applyTheme(settings.theme);
 
@@ -214,6 +217,13 @@ function renderRoute(route) {
       onTogglePause: () => toggleActiveSessionPause({ rerender: false }),
       onTouchActivity: touchActiveSessionActivity,
       onSessionFinished: () => {
+        if (router && router.getCurrent() === '/today') {
+          renderCurrentRoute();
+        } else {
+          navigate('/today');
+        }
+      },
+      onSessionDiscarded: () => {
         if (router && router.getCurrent() === '/today') {
           renderCurrentRoute();
         } else {
@@ -256,9 +266,17 @@ function renderRoute(route) {
         navigate('/plan');
       },
       onClearDemo: async () => {
-        await clearDemoData(store);
-        showToast(t('today.toastDemoCleared'));
+        const receipt = await clearDemoData(store);
         renderCurrentRoute();
+        showToast(t('today.toastDemoCleared'), {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 6000,
+          onAction: async () => {
+            await restoreDemoData(store, receipt);
+            renderCurrentRoute();
+            showToast(t('today.toastDemoRestored'));
+          },
+        });
       },
       onRefresh: () => renderCurrentRoute(),
     });
@@ -364,8 +382,13 @@ function handleAppVisible() {
   if (document.visibilityState !== 'visible') return;
   const snap = store.snapshot();
   const dayStartHour = snap.settings?.dayStartHour ?? 4;
-  const currentDayKey = getDayKey(new Date(), dayStartHour);
-  if (lastRenderedDayKey && currentDayKey !== lastRenderedDayKey) {
+  const nowVisible = new Date();
+  const currentDayKey = getDayKey(nowVisible, dayStartHour);
+  const currentCalendarDayKey = getCalendarDayKey(nowVisible);
+  if (
+    (lastRenderedDayKey && currentDayKey !== lastRenderedDayKey) ||
+    (lastRenderedCalendarDayKey && currentCalendarDayKey !== lastRenderedCalendarDayKey)
+  ) {
     if (router && router.getCurrent() !== '/session') {
       renderCurrentRoute();
     }

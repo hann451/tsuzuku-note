@@ -3,7 +3,7 @@ import {
   diffDays,
   formatLocalISO,
   formatShortDateJa,
-  getDayKey,
+  getCalendarDayKey,
 } from '../../domain/daykey.js';
 import {
   computeDailyPaceMin,
@@ -312,8 +312,8 @@ export function renderPlanScreen(
 ) {
   const snap = store.snapshot();
   const { tasks, todos = [], settings } = snap;
-  const dayStartHour = settings?.dayStartHour ?? 4;
-  const todayKey = getDayKey(new Date(), dayStartHour);
+  // Deadlines (assignment dueOn, overdue/thisWeek grouping, daily pace) use calendar day
+  const todayKey = getCalendarDayKey(new Date());
 
   // Header: 予定 + "+" button
   const header = document.createElement('header');

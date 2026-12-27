@@ -176,3 +176,16 @@ export function resolveSessionContext({
     prevPosition: activePrevPos || taskPosition || latestPosition,
   };
 }
+
+/**
+ * Discard the active session without writing any session record
+ * and without mutating tasks, unitProgress, dayLogs, or todos.
+ */
+export async function discardActiveSession(store) {
+  const active = store.getActiveSession();
+  if (!active) {
+    return { discarded: false, sessionId: null };
+  }
+  await store.clearActiveSession();
+  return { discarded: true, sessionId: active.id || null };
+}

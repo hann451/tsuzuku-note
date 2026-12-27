@@ -121,8 +121,10 @@ export function computeTodayList({
   dayLog = null,
   settings = {},
   todayKey,
+  deadlineDayKey = todayKey,
   resumeCard = null,
 }) {
+  const effectiveDeadlineKey = deadlineDayKey || todayKey;
   const quota = {
     assignment: settings?.slotQuota?.assignment ?? 2,
     exam: settings?.slotQuota?.exam ?? 2,
@@ -244,7 +246,7 @@ export function computeTodayList({
       let badge = null;
       let daysLeft = null;
       if (tk.dueOn) {
-        const diff = diffDays(todayKey, tk.dueOn);
+        const diff = diffDays(effectiveDeadlineKey, tk.dueOn);
         if (diff < 0) badge = 'overdue';
         else if (diff === 0) badge = 'dueToday';
         else daysLeft = diff;
@@ -391,9 +393,11 @@ export function computeUrgentDeadlineOverflow({
   tasks = [],
   displayedItems = [],
   todayKey,
+  deadlineDayKey = todayKey,
   resumeCard = null,
 }) {
-  if (!todayKey) return 0;
+  const effectiveDeadlineKey = deadlineDayKey || todayKey;
+  if (!effectiveDeadlineKey) return 0;
   const shownIds = new Set();
   for (const item of displayedItems || []) {
     if (item?.slot === 'assignment' && item?.ref?.type === 'task' && item?.ref?.id) {
@@ -408,7 +412,7 @@ export function computeUrgentDeadlineOverflow({
   for (const tk of tasks || []) {
     if (!tk || tk.deletedAt || tk.status === 'done') continue;
     if (tk.trackId !== 'assignment' || !tk.dueOn) continue;
-    const diff = diffDays(todayKey, tk.dueOn);
+    const diff = diffDays(effectiveDeadlineKey, tk.dueOn);
     if (diff <= 2 && !shownIds.has(tk.id)) {
       overflow += 1;
     }
@@ -452,10 +456,12 @@ export function computeTodaySections({
   dayLog = null,
   settings = {},
   todayKey,
+  deadlineDayKey = todayKey,
   resumeCard = null,
   dayStartHour = null,
 }) {
   const effectiveDayStartHour = dayStartHour ?? settings?.dayStartHour ?? 4;
+  const effectiveDeadlineKey = deadlineDayKey || todayKey;
 
   const excluded = new Set();
   const hiddenOrDeferred = new Set();
@@ -609,7 +615,7 @@ export function computeTodaySections({
     let badge = null;
     let daysLeft = null;
     if (tk.dueOn) {
-      const diff = diffDays(todayKey, tk.dueOn);
+      const diff = diffDays(effectiveDeadlineKey, tk.dueOn);
       if (diff < 0) badge = 'overdue';
       else if (diff === 0) badge = 'dueToday';
       else daysLeft = diff;
@@ -774,7 +780,13 @@ export function computeTodaySections({
 /**
  * Compute upcoming deadlines for iPad regular/wide right column (up to limit).
  */
-export function computeUpcomingDeadlines({ tasks = [], todayKey, limit = 3 }) {
+export function computeUpcomingDeadlines({
+  tasks = [],
+  todayKey,
+  deadlineDayKey = todayKey,
+  limit = 3,
+}) {
+  const effectiveDeadlineKey = deadlineDayKey || todayKey;
   return tasks
     .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.dueOn)
     .slice()
@@ -782,6 +794,6 @@ export function computeUpcomingDeadlines({ tasks = [], todayKey, limit = 3 }) {
     .slice(0, limit)
     .map((tk) => ({
       task: tk,
-      diff: diffDays(todayKey, tk.dueOn),
+      diff: diffDays(effectiveDeadlineKey, tk.dueOn),
     }));
 }

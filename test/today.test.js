@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveMapTabLabel } from '../src/content/loader.js';
+import { formatLocalISO, getCalendarDayKey, getDayKey } from '../src/domain/daykey.js';
 import {
   ASSIGNMENT_SECTION_LIMIT,
   computeResumeCard,
@@ -320,18 +321,19 @@ test('computeTodaySections: splits Todo+Assignments (max 5 + overflow), Exam (ma
     { id: 'r_3', trackId: 'research', title: '研究テーマC', nextStep: null, status: 'open', updatedAt: '2026-12-24T10:00:00+09:00' },
   ];
 
-  // 7 open todos + 1 done today + 1 done yesterday + 1 deleted
+  // 7 open todos + 1 done today + 1 done yesterday + 1 deleted (TZ-independent local wall-clock timestamps)
+  const localIso = (y, m, d, hh, mm = 0) => formatLocalISO(new Date(y, m - 1, d, hh, mm, 0));
   const todos = [
-    { id: 'td_1', title: 'Todo 1', memo: 'メモ1', done: false, doneAt: null, createdAt: '2026-12-26T05:00:00+09:00', deletedAt: null },
-    { id: 'td_2', title: 'Todo 2', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T06:00:00+09:00', deletedAt: null },
-    { id: 'td_3', title: 'Todo 3', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T07:00:00+09:00', deletedAt: null },
-    { id: 'td_4', title: 'Todo 4', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T08:00:00+09:00', deletedAt: null },
-    { id: 'td_5', title: 'Todo 5', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T09:00:00+09:00', deletedAt: null },
-    { id: 'td_6', title: 'Todo 6', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T10:00:00+09:00', deletedAt: null },
-    { id: 'td_7', title: 'Todo 7', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T11:00:00+09:00', deletedAt: null },
-    { id: 'td_done_today', title: '今日完了Todo', memo: null, done: true, doneAt: '2026-12-26T12:00:00+09:00', createdAt: '2026-12-25T10:00:00+09:00', deletedAt: null },
-    { id: 'td_done_yest', title: '昨日完了Todo', memo: null, done: true, doneAt: '2026-12-25T20:00:00+09:00', createdAt: '2026-12-24T10:00:00+09:00', deletedAt: null },
-    { id: 'td_deleted', title: '削除済みTodo', memo: null, done: false, doneAt: null, createdAt: '2026-12-26T12:30:00+09:00', deletedAt: '2026-12-26T12:35:00+09:00' },
+    { id: 'td_1', title: 'Todo 1', memo: 'メモ1', done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 5), deletedAt: null },
+    { id: 'td_2', title: 'Todo 2', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 6), deletedAt: null },
+    { id: 'td_3', title: 'Todo 3', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 7), deletedAt: null },
+    { id: 'td_4', title: 'Todo 4', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 8), deletedAt: null },
+    { id: 'td_5', title: 'Todo 5', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 9), deletedAt: null },
+    { id: 'td_6', title: 'Todo 6', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 10), deletedAt: null },
+    { id: 'td_7', title: 'Todo 7', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 11), deletedAt: null },
+    { id: 'td_done_today', title: '今日完了Todo', memo: null, done: true, doneAt: localIso(2026, 12, 26, 12), createdAt: localIso(2026, 12, 25, 10), deletedAt: null },
+    { id: 'td_done_yest', title: '昨日完了Todo', memo: null, done: true, doneAt: localIso(2026, 12, 25, 20), createdAt: localIso(2026, 12, 24, 10), deletedAt: null },
+    { id: 'td_deleted', title: '削除済みTodo', memo: null, done: false, doneAt: null, createdAt: localIso(2026, 12, 26, 12, 30), deletedAt: localIso(2026, 12, 26, 12, 35) },
   ];
 
   const unitProgress = [
@@ -445,10 +447,10 @@ test('computeTodaySections: handles 04:00 day boundary for completedTodos and ex
   ];
   const resumeCard = computeResumeCard({ sessions, tasks: [], unitProgress: [], pack: samplePack });
   const todos = [
-    // 03:30 on 12/27 belongs to 12/26 dayKey when dayStartHour = 4
-    { id: 'td_late_night', title: '深夜完了Todo', memo: null, done: true, doneAt: '2026-12-27T03:30:00+09:00', deletedAt: null },
+    // 03:30 on 12/27 belongs to 12/26 dayKey when dayStartHour = 4 (TZ-independent local time)
+    { id: 'td_late_night', title: '深夜完了Todo', memo: null, done: true, doneAt: formatLocalISO(new Date(2026, 11, 27, 3, 30, 0)), deletedAt: null },
     // 03:30 on 12/26 belongs to 12/25 dayKey -> NOT in 12/26 completedTodos
-    { id: 'td_prev_day', title: '前日深夜完了Todo', memo: null, done: true, doneAt: '2026-12-26T03:30:00+09:00', deletedAt: null },
+    { id: 'td_prev_day', title: '前日深夜完了Todo', memo: null, done: true, doneAt: formatLocalISO(new Date(2026, 11, 26, 3, 30, 0)), deletedAt: null },
   ];
 
   const sections = computeTodaySections({
@@ -465,4 +467,45 @@ test('computeTodaySections: handles 04:00 day boundary for completedTodos and ex
   assert.deepEqual(sections.todoAndAssignments.completedTodos.map((td) => td.id), ['td_late_night']);
   assert.ok(!sections.exam.items.some((i) => i.ref.id === 'u-1'), 'Resume card unit must not duplicate in exam section');
   assert.deepEqual(sections.exam.items.map((i) => i.ref.id), ['u-2', 'u-3', 'u-4']);
+});
+
+test('Brief 7 / Swarm: late-night 01:00 separates calendar-day deadlines from 04:00 study-day reviews', () => {
+  const lateNight = new Date(2026, 11, 27, 1, 15, 0); // 2026-12-27 01:15 local
+  const studyDayKey = getDayKey(lateNight, 4);         // 2026-12-26
+  const calendarDayKey = getCalendarDayKey(lateNight); // 2026-12-27
+
+  assert.equal(studyDayKey, '2026-12-26');
+  assert.equal(calendarDayKey, '2026-12-27');
+
+  const tasks = [
+    { id: 't_dec26', trackId: 'assignment', title: '12/26締切課題', dueOn: '2026-12-26', status: 'open' },
+    { id: 't_dec27', trackId: 'assignment', title: '12/27締切課題', dueOn: '2026-12-27', status: 'open' },
+    { id: 't_dec28', trackId: 'assignment', title: '12/28締切課題', dueOn: '2026-12-28', status: 'open' },
+  ];
+  const unitProgress = [
+    // Review due on 12/26 is still dueToday (not overdue) in study-day 12/26
+    { id: 'sample-exam:u-2', packId: 'sample-exam', unitId: 'u-2', status: 'reviewing', review: { stage: 1, dueOn: '2026-12-26' } },
+  ];
+
+  const sections = computeTodaySections({
+    tasks,
+    todos: [],
+    unitProgress,
+    pack: samplePack,
+    dayLog: null,
+    settings: { dayStartHour: 4 },
+    todayKey: studyDayKey,
+    deadlineDayKey: calendarDayKey,
+  });
+
+  // External assignment deadlines follow calendar day (12/27):
+  // 12/26 -> overdue, 12/27 -> dueToday, 12/28 -> daysLeft 1
+  const byId = new Map(sections.todoAndAssignments.assignments.map((a) => [a.ref.id, a]));
+  assert.equal(byId.get('t_dec26').badge, 'overdue');
+  assert.equal(byId.get('t_dec27').badge, 'dueToday');
+  assert.equal(byId.get('t_dec28').daysLeft, 1);
+
+  // Study-day review queue follows studyDayKey (12/26): u-2 due 12/26 is dueToday
+  assert.equal(sections.exam.items[0].ref.id, 'u-2');
+  assert.equal(sections.exam.items[0].badge, 'dueToday');
 });

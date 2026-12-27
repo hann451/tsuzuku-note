@@ -20,6 +20,27 @@ export function getDayKey(date = new Date(), dayStartHour = 4) {
 }
 
 /**
+ * Compute local calendar date key ("YYYY-MM-DD") without dayStartHour cutoff.
+ * Used for real-world calendar deadlines (assignment dueOn, examDate) so late-night
+ * 0:00–3:59 does not shift external deadlines by 1 day.
+ */
+export function getCalendarDayKey(date = new Date()) {
+  return getDayKey(date, 0);
+}
+
+/**
+ * Return true when local wall-clock time is before dayStartHour (e.g. 00:00–03:59),
+ * meaning study-day date display treats it as the previous day.
+ */
+export function isBeforeDayStart(date = new Date(), dayStartHour = 4) {
+  const cutoff = Number(dayStartHour) || 0;
+  if (cutoff <= 0) return false;
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return false;
+  return d.getHours() < cutoff;
+}
+
+/**
  * Parse a "YYYY-MM-DD" dayKey into a local Date anchored at 12:00:00 (DST-safe).
  */
 export function parseDayKey(dayKey) {

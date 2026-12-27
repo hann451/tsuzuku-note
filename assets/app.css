@@ -831,7 +831,8 @@ body.has-minibar .toast-region {
 }
 
 body.is-fullscreen .toast-region {
-  bottom: calc(env(safe-area-inset-bottom) + 24px);
+  top: calc(var(--s-2) + 44px + env(safe-area-inset-top) + 8px);
+  bottom: auto;
 }
 
 @media (min-width: 1024px) {
@@ -1143,10 +1144,54 @@ body.has-minibar .shell-main {
 
 .today-header {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: var(--s-2);
   margin-bottom: 0;
+}
+
+.today-header-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 6px;
+}
+
+.today-day-cutoff-note {
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.demo-clear-summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.demo-clear-box {
+  padding: var(--s-3);
+  border-radius: var(--r-btn);
+  border: 1px solid var(--line);
+  background-color: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.demo-clear-box-label {
+  font-size: var(--text-footnote);
+  line-height: var(--lh-footnote);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.demo-clear-box-text {
+  font-size: var(--text-subhead);
+  line-height: var(--lh-subhead);
+  color: var(--ink-2);
 }
 
 .today-subline {
@@ -1336,6 +1381,10 @@ body.has-minibar .shell-main {
   min-width: 0;
 }
 
+.section-empty-row .btn {
+  flex-shrink: 0;
+}
+
 /* Single-line section navigation link (Unit Map / Plan) */
 .section-nav-link {
   display: flex;
@@ -1395,6 +1444,11 @@ body.has-minibar .shell-main {
 
 .action-row-body--no-check {
   padding-left: var(--s-3);
+}
+
+.action-row-body--static {
+  align-items: center;
+  cursor: default;
 }
 
 .action-row-icon {
@@ -1950,6 +2004,15 @@ body.has-minibar .shell-main {
   gap: var(--s-3);
 }
 
+.session-secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-2) var(--s-6);
+  width: 100%;
+}
+
 .session-end-btn {
   min-height: 44px;
   padding: 0 var(--s-4);
@@ -1958,6 +2021,21 @@ body.has-minibar .shell-main {
   font-weight: 500;
   color: var(--ink-2);
   border-radius: var(--r-btn);
+}
+
+.session-discard-btn {
+  min-height: 44px;
+  padding: 0 var(--s-3);
+  font-size: var(--text-subhead);
+  line-height: var(--lh-subhead);
+  font-weight: 500;
+  color: var(--danger);
+  border-radius: var(--r-btn);
+}
+
+.session-discard-btn.is-pressed,
+.session-end-btn.is-pressed {
+  background-color: var(--surface-press);
 }
 
 /* Reflection Sheet Rating Row (Design 1-2a) */
@@ -1982,9 +2060,21 @@ body.has-minibar .shell-main {
   opacity: 0.45;
 }
 
-.reflect-skip-wrap {
+.reflect-footer-actions {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+  flex-wrap: wrap;
+}
+
+.reflect-footer-actions > :only-child {
+  margin-left: auto;
+}
+
+.text-link-btn--danger {
+  color: var(--danger);
+  font-weight: 500;
 }
 
 /* 7. Placeholder Screen & Dev Kit (#/dev/kit) ------------------------------ */

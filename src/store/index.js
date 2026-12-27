@@ -87,13 +87,19 @@ export function createStore(adapter = createLocalAdapter()) {
       const nowIso = formatLocalISO(new Date());
       const records = adapter.readCollectionSync(col);
       const idx = records.findIndex((r) => r && r.id === record.id);
+      const existing = idx >= 0 ? records[idx] : null;
+      const existingActive = existing && !existing.deletedAt;
+      const inheritDemo = Boolean(
+        existingActive && existing.demo === true && record.demo !== false
+      );
       const deviceIdFallback =
         col === 'todos' ? adapter.readMetaSync()?.deviceId ?? null : undefined;
       const next = {
         userId: USER_ID,
         ...(col === 'todos' ? { deviceId: deviceIdFallback } : {}),
+        ...(inheritDemo ? { demo: true } : {}),
         ...record,
-        createdAt: record.createdAt || (idx >= 0 ? records[idx].createdAt : nowIso) || nowIso,
+        createdAt: record.createdAt || (existingActive ? existing.createdAt : nowIso) || nowIso,
         updatedAt: record.updatedAt || nowIso,
         deletedAt: record.deletedAt ?? null,
       };

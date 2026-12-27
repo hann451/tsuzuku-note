@@ -12,9 +12,12 @@ import {
   formatLocalISO,
   formatRelativeDateTimeJa,
   formatShortDateJa,
+  getCalendarDayKey,
   getDayKey,
   getUpcomingFriday,
+  isBeforeDayStart,
 } from '../../domain/daykey.js';
+import { summarizeDemoData } from '../../domain/demo.js';
 import { createId } from '../../domain/id.js';
 import { prepareExportPackage, runPreparedExport } from '../../domain/export.js';
 import { applyReviewRating } from '../../domain/review.js';
@@ -662,6 +665,90 @@ function createLinksRow(links) {
   return wrap.childElementCount > 0 ? wrap : null;
 }
 
+function openClearDemoConfirmSheet({ store, onConfirm }) {
+  const summary = summarizeDemoData(store);
+  const deleteParts = [];
+  if (summary.demo.tasks > 0) deleteParts.push(`課題・研究 ${summary.demo.tasks}件`);
+  if (summary.demo.todos > 0) deleteParts.push(`Todo ${summary.demo.todos}件`);
+  if (summary.demo.sessions > 0) deleteParts.push(`記録 ${summary.demo.sessions}件`);
+  if (summary.demo.unitProgress > 0) deleteParts.push(`単元進捗 ${summary.demo.unitProgress}件`);
+
+  openSheet({
+    title: t('today.demoClearTitle'),
+    content: ({ close }) => {
+      const wrap = document.createElement('div');
+      wrap.className = 'sheet-actions-col';
+      wrap.style.gap = '16px';
+
+      const summaryWrap = document.createElement('div');
+      summaryWrap.className = 'demo-clear-summary';
+
+      // What will be deleted
+      const delBox = document.createElement('div');
+      delBox.className = 'demo-clear-box';
+      const delLabel = document.createElement('div');
+      delLabel.className = 'demo-clear-box-label';
+      delLabel.textContent = t('today.demoClearWillDeleteLabel');
+      const delText = document.createElement('p');
+      delText.className = 'demo-clear-box-text';
+      delText.textContent =
+        deleteParts.length > 0
+          ? `${t('today.demoClearWillDeleteDefault')}（${deleteParts.join(' / ')}）`
+          : t('today.demoClearWillDeleteDefault');
+      delBox.append(delLabel, delText);
+
+      // What will be kept
+      const keepBox = document.createElement('div');
+      keepBox.className = 'demo-clear-box';
+      const keepLabel = document.createElement('div');
+      keepLabel.className = 'demo-clear-box-label';
+      keepLabel.textContent = t('today.demoClearWillKeepLabel');
+      const keepText = document.createElement('p');
+      keepText.className = 'demo-clear-box-text';
+      keepText.textContent =
+        summary.user.total > 0
+          ? t('today.demoClearWillKeepCount', { count: summary.user.total })
+          : t('today.demoClearWillKeepDefault');
+      keepBox.append(keepLabel, keepText);
+
+      summaryWrap.append(delBox, keepBox);
+      wrap.appendChild(summaryWrap);
+
+      const actions = document.createElement('div');
+      actions.className = 'sheet-actions-col';
+      actions.style.gap = '10px';
+
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn btn-danger btn-lg pressable';
+      confirmBtn.textContent = t('today.demoClearConfirm');
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn-secondary btn-lg pressable';
+      cancelBtn.textContent = t('today.demoClearCancel');
+      cancelBtn.addEventListener('click', () => close('cancel'));
+
+      let clearing = false;
+      confirmBtn.addEventListener('click', async () => {
+        if (clearing) return;
+        clearing = true;
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        try {
+          if (onConfirm) await onConfirm();
+        } finally {
+          close('cleared');
+        }
+      });
+
+      actions.append(confirmBtn, cancelBtn);
+      wrap.appendChild(actions);
+      return wrap;
+    },
+  });
+}
+
 function createSectionEmptyRow({ message, actionLabel = null, onAction = null }) {
   const row = document.createElement('div');
   row.className = 'section-empty-row';
@@ -704,6 +791,8 @@ export function renderTodayScreen(
   const now = new Date();
   const dayStartHour = settings?.dayStartHour ?? 4;
   const todayKey = getDayKey(now, dayStartHour);
+  const calendarDayKey = getCalendarDayKey(now);
+  const showPrevDayNote = isBeforeDayStart(now, dayStartHour);
   const dayLog = getOrCreateDayLog(dayLogs, todayKey);
   const mapTabLabel = resolveMapTabLabel(pack, settings);
 
@@ -716,6 +805,7 @@ export function renderTodayScreen(
     dayLog,
     settings,
     todayKey,
+    deadlineDayKey: calendarDayKey,
     resumeCard,
     dayStartHour,
   });
@@ -912,7 +1002,12 @@ export function renderTodayScreen(
     bBtn.type = 'button';
     bBtn.className = 'demo-banner-btn pressable';
     bBtn.textContent = t('today.demoClear');
-    bBtn.addEventListener('click', () => onClearDemo());
+    bBtn.addEventListener('click', () => {
+      openClearDemoConfirmSheet({
+        store,
+        onConfirm: onClearDemo,
+      });
+    });
     banner.append(bText, bBtn);
     container.appendChild(banner);
 
@@ -924,13 +1019,24 @@ export function renderTodayScreen(
     }
   }
 
-  // Top Header: Date (Title2) + "+" add task button
+  // Top Header: Date (Title2) + late-night prev-day note + "+" add task button
   const header = document.createElement('header');
   header.className = 'today-header';
+
+  const headerTitleWrap = document.createElement('div');
+  headerTitleWrap.className = 'today-header-title';
 
   const dateH1 = document.createElement('h1');
   dateH1.className = 't-title2 tabular';
   dateH1.textContent = formatDayKeyJa(todayKey);
+  headerTitleWrap.appendChild(dateH1);
+
+  if (showPrevDayNote) {
+    const cutoffNote = document.createElement('p');
+    cutoffNote.className = 'today-day-cutoff-note tabular';
+    cutoffNote.textContent = t('today.dayStartPrevNote', { hour: dayStartHour });
+    headerTitleWrap.appendChild(cutoffNote);
+  }
 
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
@@ -938,19 +1044,19 @@ export function renderTodayScreen(
   addBtn.setAttribute('aria-label', t('today.addTaskAria'));
   addBtn.appendChild(createIcon('plus', { size: 22 }));
   addBtn.addEventListener('click', () => {
-    openAddTaskSheet({ store, todayKey, onSaved: onRefresh });
+    openAddTaskSheet({ store, todayKey: calendarDayKey, onSaved: onRefresh });
   });
 
-  header.append(dateH1, addBtn);
+  header.append(headerTitleWrap, addBtn);
   container.appendChild(header);
 
-  // Subline: optional exam countdown + today's total (tap -> Record tab)
+  // Subline: optional exam countdown (calendar day) + today's total (tap -> Record tab)
   const subline = document.createElement('button');
   subline.type = 'button';
   subline.className = 'today-subline pressable';
   const parts = [];
   if (settings?.examDate) {
-    const days = diffDays(todayKey, settings.examDate);
+    const days = diffDays(calendarDayKey, settings.examDate);
     if (days >= 0) {
       parts.push(t('today.examCountdown', { days }));
     }
@@ -1068,10 +1174,14 @@ export function renderTodayScreen(
       const h2 = document.createElement('h2');
       h2.className = 'section-title';
       h2.textContent = t('today.sectionTodoAssignment');
-      const countEl = document.createElement('span');
-      countEl.className = 'section-count';
-      countEl.textContent = `${activeCount}件`;
-      secHead.append(h2, countEl);
+      if (activeCount > 0) {
+        const countEl = document.createElement('span');
+        countEl.className = 'section-count';
+        countEl.textContent = `${activeCount}件`;
+        secHead.append(h2, countEl);
+      } else {
+        secHead.appendChild(h2);
+      }
       sec.appendChild(secHead);
 
       // Inline Todo add form (title 17px + optional memo 17px + submit >=44px)
@@ -1228,35 +1338,92 @@ export function renderTodayScreen(
             metaText = t('today.daysLeft', { days: item.daysLeft });
           }
 
-          const row = createRow({
-            title: item.title,
-            trackId: 'assignment',
-            trackLabel: trackLbl,
-            metaText,
-            metaIsBadge,
-            checkAriaLabel: t('today.checkAria', { title: item.title }),
-            onClick: () => {
-              onStartSession({
-                trackId: 'assignment',
-                ref: { ...item.ref, title: item.title },
-                prevPosition: item.task?.position || null,
-              });
-            },
-            onLongPress: () => {
-              openRowContextSheet({
-                item,
-                store,
-                dayLogs,
-                todayKey,
-                settings,
-                pack,
-                onStartSession,
-                onRefresh,
-              });
-            },
-            onCheck: ({ checkBtn }) => handleCompleteItem(item, checkBtn),
+          const li = document.createElement('li');
+          li.className = 'action-row';
+
+          const top = document.createElement('div');
+          top.className = 'action-row-top';
+
+          top.appendChild(
+            createCheckButton({
+              checked: false,
+              ariaLabel: t('today.checkAria', { title: item.title }),
+              onClick: ({ checkBtn }) => handleCompleteItem(item, checkBtn),
+            })
+          );
+
+          const bodyBtn = document.createElement('button');
+          bodyBtn.type = 'button';
+          bodyBtn.className = 'action-row-body pressable pressable-surface';
+
+          const shapeWrap = document.createElement('span');
+          shapeWrap.className = 'row-shape-wrap';
+          shapeWrap.appendChild(createTrackShape('assignment', { ariaLabel: trackLbl }));
+
+          const textWrap = document.createElement('span');
+          textWrap.className = 'row-text';
+
+          const titleEl = document.createElement('span');
+          titleEl.className = 'row-title';
+          titleEl.textContent = item.title;
+          textWrap.appendChild(titleEl);
+
+          const subParts = [];
+          if (item.dueOn) {
+            subParts.push(formatShortDateJa(item.dueOn));
+          }
+          if (metaText) {
+            subParts.push(metaText);
+          }
+          if (subParts.length > 0) {
+            const subEl = document.createElement('span');
+            subEl.className = `row-subtitle tabular${metaIsBadge ? ' action-row-badge-sub' : ''}`;
+            subEl.textContent = subParts.join(' · ');
+            textWrap.appendChild(subEl);
+          }
+
+          bodyBtn.append(shapeWrap, textWrap);
+          bodyBtn.addEventListener('click', () => {
+            openItemDetailSheet({ item, settings, pack, onStartSession });
           });
-          assignUl.appendChild(row);
+          attachLongPress(bodyBtn, () => {
+            openRowContextSheet({
+              item,
+              store,
+              dayLogs,
+              todayKey,
+              settings,
+              pack,
+              onStartSession,
+              onRefresh,
+            });
+          });
+          top.appendChild(bodyBtn);
+
+          const startBtn = document.createElement('button');
+          startBtn.type = 'button';
+          startBtn.className = 'btn btn-primary btn-sm action-start-btn pressable';
+          startBtn.append(createIcon('play', { size: 13 }), document.createTextNode(t('today.startBtn')));
+          startBtn.addEventListener('click', () => {
+            onStartSession({
+              trackId: 'assignment',
+              ref: { ...item.ref, title: item.title },
+              prevPosition: item.task?.position || null,
+            });
+          });
+          top.appendChild(startBtn);
+
+          li.appendChild(top);
+
+          const taskLinks = resolveSessionLinks({ task: item.task, settings }).filter(
+            (l) => l.type === 'obsidian' || l.type === 'external'
+          );
+          const linksEl = createLinksRow(taskLinks);
+          if (linksEl) {
+            li.appendChild(linksEl);
+          }
+
+          assignUl.appendChild(li);
         }
         sec.appendChild(assignUl);
       } else if (ta.completedAssignments.length === 0) {
@@ -1267,7 +1434,7 @@ export function renderTodayScreen(
             onAction: () => {
               openAddTaskSheet({
                 store,
-                todayKey,
+                todayKey: calendarDayKey,
                 defaultTrack: 'assignment',
                 onSaved: onRefresh,
               });
@@ -1341,11 +1508,10 @@ export function renderTodayScreen(
       const h2 = document.createElement('h2');
       h2.className = 'section-title';
       h2.textContent = mapTabLabel;
-      const countEl = document.createElement('span');
-      countEl.className = 'section-count';
-      const totalShown = ex.items.length + ex.completedItems.length;
-      if (totalShown > 0) {
-        countEl.textContent = `${totalShown}件`;
+      if (ex.items.length > 0) {
+        const countEl = document.createElement('span');
+        countEl.className = 'section-count';
+        countEl.textContent = `${ex.items.length}件`;
         secHead.append(h2, countEl);
       } else {
         secHead.appendChild(h2);
@@ -1619,7 +1785,7 @@ export function renderTodayScreen(
             onAction: () => {
               openAddTaskSheet({
                 store,
-                todayKey,
+                todayKey: calendarDayKey,
                 defaultTrack: 'research',
                 onSaved: onRefresh,
               });
@@ -1693,7 +1859,7 @@ export function renderTodayScreen(
 
   const minUl = document.createElement('ul');
   minUl.className = 'row-list';
-  if (minLineLinks.length > 0) {
+  {
     const li = document.createElement('li');
     li.className = `action-row${dayLog.minLineDone ? ' is-checked' : ''}`;
 
@@ -1708,18 +1874,16 @@ export function renderTodayScreen(
       })
     );
 
-    const bodyBtn = document.createElement('button');
-    bodyBtn.type = 'button';
-    bodyBtn.className = 'action-row-body pressable pressable-surface';
+    const bodyStatic = document.createElement('div');
+    bodyStatic.className = 'action-row-body action-row-body--static';
     const textWrap = document.createElement('span');
     textWrap.className = 'row-text';
     const titleEl = document.createElement('span');
     titleEl.className = 'row-title';
     titleEl.textContent = minTitle;
     textWrap.appendChild(titleEl);
-    bodyBtn.appendChild(textWrap);
-    bodyBtn.addEventListener('click', startMinLineSession);
-    top.appendChild(bodyBtn);
+    bodyStatic.appendChild(textWrap);
+    top.appendChild(bodyStatic);
 
     const startBtn = document.createElement('button');
     startBtn.type = 'button';
@@ -1735,17 +1899,6 @@ export function renderTodayScreen(
       li.appendChild(linksEl);
     }
     minUl.appendChild(li);
-  } else {
-    minUl.appendChild(
-      createRow({
-        title: minTitle,
-        trackId: null,
-        checked: Boolean(dayLog.minLineDone),
-        checkAriaLabel: t('today.minLineCheckAria'),
-        onClick: startMinLineSession,
-        onCheck: handleToggleMinLine,
-      })
-    );
   }
   minLineSec.appendChild(minUl);
   bottomGroup.appendChild(minLineSec);

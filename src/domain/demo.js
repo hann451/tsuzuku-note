@@ -1,4 +1,4 @@
-import { addDays, formatLocalISO, getDayKey } from './daykey.js';
+import { addDays, formatLocalISO, getCalendarDayKey, getDayKey } from './daykey.js';
 import { USER_ID } from '../store/adapters/local.js';
 import { COLLECTIONS } from '../store/migrate.js';
 
@@ -22,6 +22,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
 
   const dayStartHour = snap.settings?.dayStartHour ?? 4;
   const todayKey = getDayKey(now, dayStartHour);
+  const calendarDayKey = getCalendarDayKey(now);
   const yesterdayKey = addDays(todayKey, -1);
 
   const yesterdayAt = new Date(now.getTime());
@@ -41,7 +42,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
       demo: true,
       trackId: 'assignment',
       title: 'レポート第3回',
-      dueOn: addDays(todayKey, 2),
+      dueOn: addDays(calendarDayKey, 2),
       estimateMin: 120,
       nextStep: '参考文献を2本読む',
       position: null,
@@ -58,7 +59,7 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
       demo: true,
       trackId: 'assignment',
       title: '演習プリント提出',
-      dueOn: addDays(todayKey, 5),
+      dueOn: addDays(calendarDayKey, 5),
       estimateMin: 60,
       nextStep: '問4の検算から',
       position: null,
@@ -210,17 +211,212 @@ export async function seedDemoIfNeeded(store, pack, now = new Date()) {
 }
 
 /**
+ * Summarize active demo records (to be cleared) and user records (to be kept)
+ * for the clear-demo confirmation sheet.
+ */
+export function summarizeDemoData(store) {
+  const snap = store.snapshot();
+  const demo = { tasks: 0, todos: 0, sessions: 0, unitProgress: 0, total: 0 };
+  const user = { tasks: 0, todos: 0, sessions: 0, unitProgress: 0, total: 0 };
+
+  for (const col of ['tasks', 'todos', 'sessions', 'unitProgress']) {
+    for (const rec of snap[col] || []) {
+      if (!rec || rec.deletedAt) continue;
+      if (rec.demo === true) {
+        demo[col] += 1;
+        demo.total += 1;
+      } else {
+        user[col] += 1;
+        user.total += 1;
+      }
+    }
+  }
+
+  return { demo, user };
+}
+
+/**
  * Soft-delete ONLY demo-seeded records (demo: true) via deletedAt tombstones,
  * preserving all user-created and imported records intact.
+ * Returns a targeted diff receipt so Undo restores ONLY the records deleted by this call
+ * without rolling back any user operations performed afterwards.
  */
 export async function clearDemoData(store) {
+  const prevMeta = (await store.getMeta()) || {};
+  const deletedRecords = [];
+  const deletedTaskIds = new Set();
+  const deletedUnitProgressIds = new Set();
+
   for (const col of COLLECTIONS) {
     const records = await store.list(col);
     for (const rec of records) {
       if (rec && rec.demo === true) {
-        await store.remove(col, rec.id);
+        const ok = await store.remove(col, rec.id);
+        if (ok) {
+          const removed = await store.get(col, rec.id, { includeDeleted: true });
+          deletedRecords.push({
+            col,
+            id: rec.id,
+            clearedAt: removed?.deletedAt || null,
+          });
+          if (col === 'tasks') deletedTaskIds.add(rec.id);
+          if (col === 'unitProgress') deletedUnitProgressIds.add(rec.id);
+        }
       }
     }
   }
+
+  // Clean dayLog references (completedToday / hidden / deferred) pointing to soft-deleted demo records
+  const cleanedDayLogs = [];
+  if (deletedTaskIds.size > 0 || deletedUnitProgressIds.size > 0) {
+    const dayLogs = await store.list('dayLogs');
+    for (const log of dayLogs) {
+      if (!log || log.deletedAt) continue;
+
+      const isDemoCompletedEntry = (entry) => {
+        if (!entry || !entry.ref) return false;
+        if (entry.ref.type === 'task' && deletedTaskIds.has(entry.ref.id)) return true;
+        if (entry.ref.type === 'unit') {
+          const progressId = `${entry.ref.packId}:${entry.ref.id}`;
+          if (deletedUnitProgressIds.has(progressId)) return true;
+        }
+        return false;
+      };
+
+      const isDemoExcludedId = (id) => {
+        if (!id) return false;
+        if (deletedTaskIds.has(id) || deletedUnitProgressIds.has(id)) return true;
+        if (typeof id === 'string' && id.startsWith('task:') && deletedTaskIds.has(id.slice(5))) {
+          return true;
+        }
+        if (typeof id === 'string' && id.startsWith('unit:') && deletedUnitProgressIds.has(id.slice(5))) {
+          return true;
+        }
+        return false;
+      };
+
+      const prevCompleted = Array.isArray(log.completedToday) ? log.completedToday : [];
+      const prevHidden = Array.isArray(log.hidden) ? log.hidden : [];
+      const prevDeferred = Array.isArray(log.deferred) ? log.deferred : [];
+
+      const removedCompletedToday = prevCompleted.filter(isDemoCompletedEntry);
+      const removedHidden = prevHidden.filter(isDemoExcludedId);
+      const removedDeferred = prevDeferred.filter(isDemoExcludedId);
+
+      if (
+        removedCompletedToday.length > 0 ||
+        removedHidden.length > 0 ||
+        removedDeferred.length > 0
+      ) {
+        await store.put('dayLogs', {
+          ...log,
+          completedToday: prevCompleted.filter((e) => !isDemoCompletedEntry(e)),
+          hidden: prevHidden.filter((id) => !isDemoExcludedId(id)),
+          deferred: prevDeferred.filter((id) => !isDemoExcludedId(id)),
+          updatedAt: formatLocalISO(new Date()),
+        });
+        cleanedDayLogs.push({
+          dayLogId: log.id,
+          removedCompletedToday,
+          removedHidden,
+          removedDeferred,
+        });
+      }
+    }
+  }
+
   await store.putMeta({ demoMode: false, demoCleared: true });
+
+  return {
+    deletedRecords,
+    cleanedDayLogs,
+    prevMeta: {
+      demoMode: Boolean(prevMeta.demoMode),
+      demoCleared: Boolean(prevMeta.demoCleared),
+    },
+  };
+}
+
+/**
+ * Targeted Undo for clearDemoData(store):
+ * Revives ONLY the specific (col, id) tombstones created by the matching clearDemoData call.
+ * Any user records created, edited, or deleted after clearing demo data are NEVER rolled back,
+ * and any demo ID subsequently recreated by the user is NOT overwritten.
+ */
+export async function restoreDemoData(store, receipt) {
+  if (!receipt || !Array.isArray(receipt.deletedRecords)) {
+    return { restoredCount: 0, skippedCount: 0 };
+  }
+
+  let restoredCount = 0;
+  let skippedCount = 0;
+  const revivedTaskIds = new Set();
+  const revivedUnitProgressIds = new Set();
+
+  for (const entry of receipt.deletedRecords) {
+    if (!entry || !entry.col || !entry.id) continue;
+    const current = await store.get(entry.col, entry.id, { includeDeleted: true });
+    if (
+      !current ||
+      current.demo !== true ||
+      !current.deletedAt ||
+      (entry.clearedAt && current.deletedAt !== entry.clearedAt)
+    ) {
+      skippedCount += 1;
+      continue;
+    }
+
+    await store.put(entry.col, {
+      ...current,
+      demo: true,
+      deletedAt: null,
+      updatedAt: formatLocalISO(new Date()),
+    });
+    restoredCount += 1;
+    if (entry.col === 'tasks') revivedTaskIds.add(entry.id);
+    if (entry.col === 'unitProgress') revivedUnitProgressIds.add(entry.id);
+  }
+
+  // Merge back ONLY cleaned dayLog entries whose corresponding demo records were actually revived
+  for (const dl of receipt.cleanedDayLogs || []) {
+    const currentLog = await store.get('dayLogs', dl.dayLogId);
+    if (!currentLog) continue;
+
+    const existingCompleted = Array.isArray(currentLog.completedToday)
+      ? currentLog.completedToday.slice()
+      : [];
+    const existingItemIds = new Set(existingCompleted.map((e) => e?.itemId).filter(Boolean));
+    for (const entry of dl.removedCompletedToday || []) {
+      const matchesRevived =
+        (entry.ref?.type === 'task' && revivedTaskIds.has(entry.ref.id)) ||
+        (entry.ref?.type === 'unit' &&
+          revivedUnitProgressIds.has(`${entry.ref.packId}:${entry.ref.id}`));
+      if (matchesRevived && !existingItemIds.has(entry.itemId)) {
+        existingCompleted.push(entry);
+        existingItemIds.add(entry.itemId);
+      }
+    }
+
+    const existingHidden = Array.from(
+      new Set([...(currentLog.hidden || []), ...(dl.removedHidden || [])])
+    );
+    const existingDeferred = Array.from(
+      new Set([...(currentLog.deferred || []), ...(dl.removedDeferred || [])])
+    );
+
+    await store.put('dayLogs', {
+      ...currentLog,
+      completedToday: existingCompleted,
+      hidden: existingHidden,
+      deferred: existingDeferred,
+      updatedAt: formatLocalISO(new Date()),
+    });
+  }
+
+  await store.putMeta({
+    demoMode: receipt.prevMeta?.demoMode ?? true,
+    demoCleared: receipt.prevMeta?.demoCleared ?? false,
+  });
+
+  return { restoredCount, skippedCount };
 }
