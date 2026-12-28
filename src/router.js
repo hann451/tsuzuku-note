@@ -5,6 +5,7 @@ const PUBLIC_ROUTES = new Set([
   '/record',
   '/settings',
   '/session',
+  '/keypoints',
 ]);
 
 export function isDevMode(

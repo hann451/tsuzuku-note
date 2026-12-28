@@ -20,6 +20,11 @@ import {
   resolveVisualHrefForUnit,
   resolveWrongQuizRetries,
 } from '../../domain/quiz.js';
+import { computeUnitCoverage, isNoQuizUnit, isUnitPassed } from '../../domain/mastery.js';
+import {
+  shouldShowQuizImportBanner,
+  tryImportQuizFromClipboardOrFallback,
+} from '../../domain/quizBridge.js';
 import { computeReviewQueue, REVIEW_INTERVALS } from '../../domain/review.js';
 import { pickNextAction } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
@@ -31,8 +36,6 @@ import { showToast } from '../components/toast.js';
 
 let selectedUnitId = null;
 const prevStatusByUnit = new Map();
-
-const MANUAL_QUIZ_PASTE_WINDOW_MS = 60 * 60 * 1000; // 60 minutes (usable2 Q-11)
 
 function isSplitLayout() {
   return globalThis.matchMedia?.('(min-width: 600px)')?.matches ?? false;
@@ -213,6 +216,25 @@ function createUnitDetailContent({
   statusLine.textContent = lineParts.join(' · ');
   wrap.appendChild(statusLine);
 
+  // Swarm #5: Honest pass criteria wording ("全N問中K問正解で通過") for unpassed units
+  if (!isNoQuizUnit(unit, { pack }) && !isUnitPassed(progress)) {
+    const cov = computeUnitCoverage(unit.id, store.snapshot().quizAttempts || [], {
+      pack,
+      cycleStartedAt: progress?.passCycle?.startedAt || null,
+    });
+    if (cov.total > 0) {
+      const passNote = document.createElement('p');
+      passNote.className = 't-footnote';
+      passNote.textContent = t('session.passConditionUnpassed', {
+        n: cov.total,
+        required: cov.requiredCorrect,
+        answered: cov.answered,
+        correct: cov.correct,
+      });
+      wrap.appendChild(passNote);
+    }
+  }
+
   // Audit2 P1-4: Show "分かったこと：{keyPoint}" on unit detail sheet
   if (unit?.keyPoint) {
     const kpEl = document.createElement('p');
@@ -323,6 +345,13 @@ function createUnitDetailContent({
     wrap.appendChild(linkList);
   }
 
+  if (isNoQuizUnit(unit, { pack })) {
+    const noQuizNote = document.createElement('p');
+    noQuizNote.className = 't-footnote';
+    noQuizNote.textContent = t('map.noQuizNote');
+    wrap.appendChild(noQuizNote);
+  }
+
   // Block 4 (D-4): Collapsed <details> "状態を手で変える" + Undo toast
   const statusDetails = document.createElement('details');
   statusDetails.className = 'collapse-details';
@@ -351,30 +380,37 @@ function createUnitDetailContent({
         nextReview = null;
       } else if (nextStatus === 'mastered') {
         nextReview = {
+          ...(progress?.review || {}),
           stage: REVIEW_INTERVALS.length - 1,
           dueOn: null,
           lastRating: progress?.review?.lastRating ?? 3,
+          source: 'self',
         };
       } else if (nextStatus === 'reviewing') {
         if (!nextReview || !nextReview.dueOn) {
           nextReview = {
+            ...(progress?.review || {}),
             stage: nextReview?.stage ?? 0,
             dueOn: addDays(todayKey, REVIEW_INTERVALS[0]),
             lastRating: nextReview?.lastRating ?? null,
+            source: 'self',
           };
         }
       }
 
       await store.put('unitProgress', {
+        ...(progress || {}),
         id: progressId,
         packId: pack.packId,
         unitId: unit.id,
         ...(progress?.demo === true ? { demo: true } : {}),
         status: nextStatus,
+        passed: Boolean(progress?.passed),
         review: nextReview,
         lastStudiedAt: progress?.lastStudiedAt || null,
         totalMin: progress?.totalMin || 0,
         updatedAt: nowIso,
+        deletedAt: null,
       });
 
       if (closeSheet) closeSheet('status');
@@ -398,6 +434,10 @@ function createUnitDetailContent({
     },
   });
   statusSegWrap.appendChild(statusSeg.el);
+  const manualNote = document.createElement('p');
+  manualNote.className = 't-footnote manual-status-note';
+  manualNote.textContent = t('map.manualStatusNote');
+  statusSegWrap.appendChild(manualNote);
   statusDetails.appendChild(statusSegWrap);
   wrap.appendChild(statusDetails);
 
@@ -479,23 +519,6 @@ export function openReviewQueueSheet({ reviewQueue, unitById, pack, onStartSessi
   });
 }
 
-function shouldShowManualQuizPastePrompt(meta, quizAttempts = [], nowMs = Date.now()) {
-  const openedIso = meta?.lastQuizOpenedAt;
-  if (!openedIso) return false;
-  const openedMs = Date.parse(openedIso);
-  if (Number.isNaN(openedMs)) return false;
-  if (nowMs - openedMs > MANUAL_QUIZ_PASTE_WINDOW_MS || nowMs < openedMs) return false;
-  // If any quiz attempt was recorded after opening quiz, auto-sync already succeeded
-  const syncedMs = meta?.lastQuizSyncedAt ? Date.parse(meta.lastQuizSyncedAt) : 0;
-  if (syncedMs && syncedMs >= openedMs) return false;
-  const hasNewAttempt = (quizAttempts || []).some((a) => {
-    if (!a || a.deletedAt || !a.at) return false;
-    const tMs = Date.parse(a.at);
-    return !Number.isNaN(tMs) && tMs >= openedMs;
-  });
-  return !hasNewAttempt;
-}
-
 /**
  * Render Unit Map tab screen (Usable2 P0-2, P0-6, M-1..M-6, D-1..D-4, Q-11).
  */
@@ -545,21 +568,29 @@ export function renderMapScreen(
     return { destroy() {} };
   }
 
-  // Q-11: Manual quiz paste banner when returning within 60 min without auto-sync
-  if (shouldShowManualQuizPastePrompt(meta, quizAttempts, now.getTime())) {
+  // P1-5 B: Fallback quiz import banner when returning within 2 hours with 0 auto-synced results
+  if (shouldShowQuizImportBanner({ meta, quizAttempts, nowMs: now.getTime() })) {
     const pasteBtn = document.createElement('button');
     pasteBtn.type = 'button';
     pasteBtn.className = 'map-quiz-paste-banner pressable';
-    pasteBtn.textContent = 'クイズの結果を貼り付ける ›';
-    pasteBtn.addEventListener('click', () => {
-      openQuizImportSheet({
+    pasteBtn.textContent = t('today.quizImportBannerBtn');
+    pasteBtn.addEventListener('click', async () => {
+      const res = await tryImportQuizFromClipboardOrFallback({
         store,
         pack,
-        onImported: async () => {
-          await store.putMeta({ lastQuizOpenedAt: null });
-          onRefresh();
+        dayStartHour,
+        onFallbackSheet: () => {
+          openQuizImportSheet({
+            store,
+            pack,
+            onImported: () => onRefresh(),
+          });
         },
       });
+      if (res.imported) {
+        showToast(t('quiz.toastImported', { added: res.added, skipped: res.skipped }));
+        onRefresh();
+      }
     });
     container.appendChild(pasteBtn);
   }

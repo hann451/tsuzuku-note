@@ -13,6 +13,7 @@ import {
 import { createId } from '../../domain/id.js';
 import { generateDailyMarkdown } from '../../domain/markdown.js';
 import {
+  aggregateOfficialMocks,
   computePassReadiness,
   detectWeakUnits,
   MAX_SCORE,
@@ -491,7 +492,7 @@ export function renderRecordScreen(
   const continuity = computeStreakWithRestAllowance({ sessions, dayLogs, todayKey });
   const monthDays = computeMonthlyStudyDays({ sessions, dayLogs, todayKey });
   const deferredUnitIds = Array.isArray(settings?.deferredUnitIds) ? settings.deferredUnitIds : [];
-  const officialMocks = Array.isArray(snap.meta?.officialMocks) ? snap.meta.officialMocks : [];
+  const officialMocks = aggregateOfficialMocks(snap.mockResults || [], { packId: pack?.packId });
   const readiness = pack
     ? computePassReadiness({
         pack,

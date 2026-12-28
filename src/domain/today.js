@@ -1,4 +1,4 @@
-import { addDays, diffDays, formatLocalISO, formatShortDateJa, getCalendarDayKey, getDayKey, parseDayKey } from './daykey.js';
+import { addDays, diffDays, formatLocalISO, formatShortDateJa, getCalendarDayKey, getDayKey, isValidDayKey, parseDayKey } from './daykey.js';
 import { computeReviewQueue } from './review.js';
 import { computeActiveElapsedMs } from './session.js';
 
@@ -247,7 +247,7 @@ export function computeTodayList({
     for (const tk of openAssignments.slice(0, remainingQuota.assignment)) {
       let badge = null;
       let daysLeft = null;
-      if (tk.dueOn) {
+      if (isValidDayKey(tk.dueOn)) {
         const diff = diffDays(effectiveDeadlineKey, tk.dueOn);
         if (diff < 0) badge = 'overdue';
         else if (diff === 0) badge = 'dueToday';
@@ -413,7 +413,7 @@ export function computeUrgentDeadlineOverflow({
   let overflow = 0;
   for (const tk of tasks || []) {
     if (!tk || tk.deletedAt || tk.status === 'done') continue;
-    if (tk.trackId !== 'assignment' || !tk.dueOn) continue;
+    if (tk.trackId !== 'assignment' || !isValidDayKey(tk.dueOn)) continue;
     const diff = diffDays(effectiveDeadlineKey, tk.dueOn);
     if (diff <= 2 && !shownIds.has(tk.id)) {
       overflow += 1;
@@ -736,8 +736,8 @@ export function computeTodaySections({
     .filter((tk) => !excluded.has(tk.id) && !excluded.has(`task:${tk.id}`))
     .slice()
     .sort((a, b) => {
-      const hasA = Boolean(a.dueOn);
-      const hasB = Boolean(b.dueOn);
+      const hasA = isValidDayKey(a.dueOn);
+      const hasB = isValidDayKey(b.dueOn);
       if (hasA && !hasB) return -1;
       if (!hasA && hasB) return 1;
       if (hasA && hasB && a.dueOn !== b.dueOn) {
@@ -751,7 +751,7 @@ export function computeTodaySections({
   const assignments = allOpenAssignments.slice(0, remainingAssignmentSlots).map((tk) => {
     let badge = null;
     let daysLeft = null;
-    if (tk.dueOn) {
+    if (isValidDayKey(tk.dueOn)) {
       const diff = diffDays(effectiveDeadlineKey, tk.dueOn);
       if (diff < 0) badge = 'overdue';
       else if (diff === 0) badge = 'dueToday';
@@ -772,7 +772,7 @@ export function computeTodaySections({
   });
 
   const hiddenAssignments = allOpenAssignments.slice(remainingAssignmentSlots);
-  const otherDeadlineCount = hiddenAssignments.filter((tk) => Boolean(tk.dueOn)).length;
+  const otherDeadlineCount = hiddenAssignments.filter((tk) => isValidDayKey(tk.dueOn)).length;
   const otherAssignmentCount = hiddenAssignments.length;
 
   // Section 2: Exam units (due reviews first -> next unmastered units, max 3)
@@ -942,7 +942,7 @@ export function computeUpcomingDeadlines({
 }) {
   const effectiveDeadlineKey = deadlineDayKey || todayKey;
   return tasks
-    .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && tk.dueOn)
+    .filter((tk) => tk && !tk.deletedAt && tk.status !== 'done' && isValidDayKey(tk.dueOn))
     .slice()
     .sort((a, b) => (a.dueOn < b.dueOn ? -1 : a.dueOn > b.dueOn ? 1 : 0))
     .slice(0, limit)
@@ -987,7 +987,7 @@ export function computeCarryoverItems({
   const carryoverAssignments = [];
   for (const tk of tasks || []) {
     if (!tk || tk.deletedAt || tk.status === 'done') continue;
-    if (tk.trackId !== 'assignment' || !tk.dueOn) continue;
+    if (tk.trackId !== 'assignment' || !isValidDayKey(tk.dueOn)) continue;
     if (excluded.has(tk.id) || excluded.has(`task:${tk.id}`)) continue;
     if (tk.dueOn < effectiveDeadlineKey) {
       carryoverAssignments.push(tk);
@@ -1159,7 +1159,7 @@ export function pickNextAction(state = {}, now = new Date()) {
     .filter((tk) => !excluded.has(tk.id) && !excluded.has(`task:${tk.id}`) && !completedKeys.has(`task:${tk.id}`))
     .filter((tk) => {
       // Safe check against malformed dueOn strings
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(tk.dueOn)) return false;
+      if (!isValidDayKey(tk.dueOn)) return false;
       return tk.dueOn <= deadlineDayKey;
     })
     .slice()

@@ -1,4 +1,5 @@
-import { getDayKey } from './daykey.js';
+import { getDayKey, isValidDayKey } from './daykey.js';
+import { isNoQuizUnit, isUnitPassed } from './mastery.js';
 import { computeQuizStatsByUnit, FE_SITE_Q_UNIT_MAP, resolveAttemptUnitId } from './quiz.js';
 
 export const PASS_LINE_SCORE = 600;
@@ -13,10 +14,151 @@ export const PASS_PROMISE_COPY =
 export const ALL_READY_COPY =
   '準備はそろっています。当日は見直しの時間を残してください';
 
-function isUnitPassed(up) {
-  if (!up || up.deletedAt) return false;
-  if (up.revisit) return false;
-  return up.status === 'mastered' || up.passed === true || up.status === 'reviewing';
+/**
+ * Validate a mockResults record before saving (P0-3).
+ * Constraints: 0 <= correct <= total <= 100, total > 0, subject 'A'|'B', part 1..4|'all'.
+ */
+export function validateMockResult(raw) {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('模試記録の形式が正しくありません');
+  }
+  const subject = raw.subject === 'A' || raw.subject === 'B' ? raw.subject : null;
+  if (!subject) throw new Error('科目は A または B を指定してください');
+
+  const total = Number(raw.total);
+  const correct = Number(raw.correct);
+  if (!Number.isInteger(total) || total <= 0 || total > 100) {
+    throw new Error('問題数は 1〜100 の整数で入力してください');
+  }
+  if (!Number.isInteger(correct) || correct < 0 || correct > total) {
+    throw new Error(`正解数は 0〜${total} の整数で入力してください`);
+  }
+
+  let part = raw.part;
+  if (part !== 'all') {
+    const pNum = Number(part);
+    const maxPart = subject === 'A' ? 3 : 4;
+    if (!Number.isInteger(pNum) || pNum < 1 || pNum > maxPart) {
+      throw new Error(`部の指定が不正です（1〜${maxPart} または all）`);
+    }
+    part = pNum;
+  }
+
+  let round = raw.round ?? null;
+  if (round !== null) {
+    const rNum = Number(round);
+    if (rNum !== 1 && rNum !== 2) {
+      throw new Error('回数は 1 または 2 を指定してください');
+    }
+    round = rNum;
+  }
+
+  const takenOn = raw.takenOn || null;
+  if (takenOn !== null && !isValidDayKey(takenOn)) {
+    throw new Error('実施日の形式が正しくありません');
+  }
+
+  return {
+    subject,
+    round,
+    part,
+    correct,
+    total,
+    takenOn,
+    source: typeof raw.source === 'string' && raw.source.trim() ? raw.source.trim() : 'ipa-public',
+  };
+}
+
+/**
+ * Aggregate mockResults collection into completed full-round official mock scores (P0-3).
+ * - A record with `part === 'all'` counts as 1 full mock directly.
+ * - Chunked records count as 1 full mock when all parts of a round are present
+ *   (Subject A: parts 1..3; Subject B: parts 1..4).
+ * Returns [{ subject, round, scoreRate, at }] sorted chronologically.
+ */
+export function aggregateOfficialMocks(mockResults = [], { packId = null } = {}) {
+  const active = (mockResults || []).filter((m) => {
+    if (!m || m.deletedAt) return false;
+    if (packId && m.packId && m.packId !== packId) return false;
+    if (m.subject !== 'A' && m.subject !== 'B') return false;
+    const total = Number(m.total);
+    const correct = Number(m.correct);
+    return (
+      Number.isFinite(total) &&
+      total > 0 &&
+      total <= 100 &&
+      Number.isFinite(correct) &&
+      correct >= 0 &&
+      correct <= total
+    );
+  });
+
+  const completed = [];
+  const groupedParts = new Map(); // key: `${subject}:${round}` -> Map(part -> latestRecord)
+
+  const recordTimestamp = (m) => String(m.takenOn || m.updatedAt || m.createdAt || '');
+
+  for (const m of active) {
+    if (m.part === 'all') {
+      completed.push({
+        subject: m.subject,
+        round: m.round ?? null,
+        scoreRate: Math.round((Number(m.correct) / Number(m.total)) * 100),
+        at: recordTimestamp(m),
+      });
+      continue;
+    }
+
+    const pNum = Number(m.part);
+    const maxPart = m.subject === 'A' ? 3 : 4;
+    if (!Number.isInteger(pNum) || pNum < 1 || pNum > maxPart) continue;
+
+    const round = m.round === 2 ? 2 : 1;
+    const key = `${m.subject}:${round}`;
+    if (!groupedParts.has(key)) groupedParts.set(key, new Map());
+    const partMap = groupedParts.get(key);
+    const existing = partMap.get(pNum);
+    if (!existing || recordTimestamp(m) >= recordTimestamp(existing)) {
+      partMap.set(pNum, m);
+    }
+  }
+
+  for (const [key, partMap] of groupedParts.entries()) {
+    const [subject, roundStr] = key.split(':');
+    const needed = subject === 'A' ? 3 : 4;
+    if (partMap.size < needed) continue;
+
+    let sumCorrect = 0;
+    let sumTotal = 0;
+    let latestAt = '';
+    for (let p = 1; p <= needed; p += 1) {
+      const rec = partMap.get(p);
+      if (!rec) {
+        sumTotal = 0;
+        break;
+      }
+      sumCorrect += Number(rec.correct);
+      sumTotal += Number(rec.total);
+      const ts = recordTimestamp(rec);
+      if (ts > latestAt) latestAt = ts;
+    }
+    if (sumTotal > 0) {
+      completed.push({
+        subject,
+        round: Number(roundStr),
+        scoreRate: Math.round((sumCorrect / sumTotal) * 100),
+        at: latestAt,
+      });
+    }
+  }
+
+  completed.sort((a, b) => {
+    const cmp = String(a.at || '').localeCompare(String(b.at || ''));
+    if (cmp !== 0) return cmp;
+    return (a.round ?? 0) - (b.round ?? 0);
+  });
+
+  return completed;
 }
 
 /**
@@ -175,22 +317,30 @@ export function computePassReadiness({
   unitProgress = [],
   quizAttempts = [],
   officialMocks = [],
+  mockResults = null,
   deferredUnitIds = [],
   dayStartHour = 4,
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
 } = {}) {
+  const effectiveMocks = Array.isArray(mockResults)
+    ? [...(officialMocks || []), ...aggregateOfficialMocks(mockResults, { packId: pack?.packId })]
+    : officialMocks || [];
+
   const estimateA = computeSubjectEstimate('A', {
     pack,
     quizAttempts,
-    officialMocks,
+    officialMocks: effectiveMocks,
     deferredUnitIds,
     dayStartHour,
+    qUnitMap,
   });
   const estimateB = computeSubjectEstimate('B', {
     pack,
     quizAttempts,
-    officialMocks,
+    officialMocks: effectiveMocks,
     deferredUnitIds,
     dayStartHour,
+    qUnitMap,
   });
 
   const progByUnit = new Map();
@@ -200,7 +350,7 @@ export function computePassReadiness({
   }
 
   const deferredSet = new Set(deferredUnitIds || []);
-  const units = pack?.units || [];
+  const units = (pack?.units || []).filter((u) => u && !isNoQuizUnit(u, { pack, qUnitMap }));
   let deferredWeightA = 0;
   let allNonDeferredPassed = units.length > 0;
   for (const u of units) {
@@ -216,14 +366,14 @@ export function computePassReadiness({
   const criterion1 = allNonDeferredPassed && deferredWeightA <= MAX_DEFERRED_WEIGHT_SHARE + 1e-6;
   const criterion2 = estimateA.lower >= PASS_LINE_SCORE;
 
-  const mocksA = (officialMocks || [])
+  const mocksA = effectiveMocks
     .filter((m) => m && m.subject === 'A' && typeof m.scoreRate === 'number')
     .sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
   const criterion3 =
     mocksA.length >= 2 &&
     mocksA.slice(-2).every((m) => m.scoreRate >= OFFICIAL_MOCK_PASS_RATE);
 
-  const mocksB = (officialMocks || [])
+  const mocksB = effectiveMocks
     .filter((m) => m && m.subject === 'B' && typeof m.scoreRate === 'number')
     .sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')));
   const criterion4 =

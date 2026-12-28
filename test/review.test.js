@@ -1,60 +1,60 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getDayKey } from '../src/domain/daykey.js';
-import { applyReviewRating, computeReviewQueue, REVIEW_INTERVALS } from '../src/domain/review.js';
+import { applySelfRatingToSchedule, computeReviewQueue, REVIEW_INTERVALS } from '../src/domain/review.js';
 
 test('review intervals match [1, 3, 7, 14, 30]', () => {
   assert.deepEqual(REVIEW_INTERVALS, [1, 3, 7, 14, 30]);
 });
 
-test('applyReviewRating: rating 3 advances stages 0->1->2->3->4->mastered', () => {
+test('applySelfRatingToSchedule: passed unit rating 3 advances 0->1->2->3 capped at REVIEW_INTERVALS.length-2 (never mastered)', () => {
   const today = '2026-12-26';
 
   // Stage 0 + できた(3) -> Stage 1 (+3 days)
-  const r1 = applyReviewRating({ status: 'learning', review: { stage: 0 } }, 3, today);
-  assert.equal(r1.status, 'reviewing');
+  const r1 = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: { stage: 0 } }, 3, today);
+  assert.equal('status' in r1, false);
   assert.equal(r1.review.stage, 1);
   assert.equal(r1.review.dueOn, '2026-12-29');
+  assert.equal(r1.review.source, 'self');
+  assert.equal(r1.lastSelfRating, 3);
 
   // Stage 1 + できた(3) -> Stage 2 (+7 days)
-  const r2 = applyReviewRating(r1, 3, today);
-  assert.equal(r2.status, 'reviewing');
+  const r2 = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: r1.review }, 3, today);
   assert.equal(r2.review.stage, 2);
   assert.equal(r2.review.dueOn, '2027-01-02');
 
   // Stage 2 + できた(3) -> Stage 3 (+14 days)
-  const r3 = applyReviewRating(r2, 3, today);
-  assert.equal(r3.status, 'reviewing');
+  const r3 = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: r2.review }, 3, today);
   assert.equal(r3.review.stage, 3);
   assert.equal(r3.review.dueOn, '2027-01-09');
 
-  // Stage 3 + できた(3) -> Stage 4 (+30 days)
-  const r4 = applyReviewRating(r3, 3, today);
-  assert.equal(r4.status, 'reviewing');
-  assert.equal(r4.review.stage, 4);
-  assert.equal(r4.review.dueOn, '2027-01-25');
-
-  // Stage 4 + できた(3) -> mastered (dueOn = null)
-  const r5 = applyReviewRating(r4, 3, today);
-  assert.equal(r5.status, 'mastered');
-  assert.equal(r5.review.dueOn, null);
+  // Stage 3 + できた(3) -> stays at max self stage (3, +14 days), never mastered / dueOn !== null
+  const r4 = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: r3.review }, 3, today);
+  assert.equal(r4.review.stage, REVIEW_INTERVALS.length - 2);
+  assert.equal(r4.review.dueOn, '2027-01-09');
+  assert.equal(r4.review.source, 'self');
 });
 
-test('applyReviewRating: rating 2 keeps stage, rating 1 resets stage to 0 (+1d)', () => {
+test('applySelfRatingToSchedule: rating 2 keeps stage, rating 1 resets stage to 0 (+1d), unpassed unit keeps review unchanged', () => {
   const today = '2026-12-26';
-  const stage2 = { status: 'reviewing', review: { stage: 2, dueOn: today, lastRating: 3 } };
+  const stage2 = { passed: true, status: 'reviewing', review: { stage: 2, dueOn: today, lastRating: 3 } };
 
   // ふつう(2) keeps stage=2 (+7 days)
-  const same = applyReviewRating(stage2, 2, today);
-  assert.equal(same.status, 'reviewing');
+  const same = applySelfRatingToSchedule(stage2, 2, today);
   assert.equal(same.review.stage, 2);
   assert.equal(same.review.dueOn, '2027-01-02');
+  assert.equal(same.review.source, 'self');
 
   // あやしい(1) resets to stage=0 (+1 day)
-  const reset = applyReviewRating(stage2, 1, today);
-  assert.equal(reset.status, 'reviewing');
+  const reset = applySelfRatingToSchedule(stage2, 1, today);
   assert.equal(reset.review.stage, 0);
   assert.equal(reset.review.dueOn, '2026-12-27');
+  assert.equal(reset.review.source, 'self');
+
+  // Unpassed unit: review stays null/unchanged
+  const unpassed = applySelfRatingToSchedule({ passed: false, status: 'learning', review: null }, 3, today);
+  assert.equal(unpassed.review, null);
+  assert.equal(unpassed.lastSelfRating, 3);
 });
 
 test('computeReviewQueue: filters due reviewing/learning items and sorts oldest dueOn first', () => {
@@ -75,72 +75,63 @@ test('computeReviewQueue: filters due reviewing/learning items and sorts oldest 
   assert.equal(queue[1].overdueDays, 0);
 });
 
-test('DK-02: rating 1 at 12/27 02:00 sets dueOn 12/27 (not due at 03:59, due at 04:00)', () => {
+test('DK-02: rating 1 at 12/27 02:00 on passed unit sets dueOn 12/27 (not due at 03:59, due at 04:00)', () => {
   const studyDayAt2am = getDayKey(new Date(2026, 11, 27, 2, 0, 0), 4); // 2026-12-26
-  const updated = applyReviewRating({ status: 'learning', review: null }, 1, studyDayAt2am);
+  const updated = applySelfRatingToSchedule(
+    { passed: true, status: 'reviewing', review: null },
+    1,
+    studyDayAt2am
+  );
   assert.equal(updated.review.dueOn, '2026-12-27');
 
-  const progress = [{ id: 'p:u1', packId: 'p', unitId: 'u1', ...updated }];
+  const progress = [{ id: 'p:u1', packId: 'p', unitId: 'u1', status: 'reviewing', passed: true, ...updated }];
   const at0359 = getDayKey(new Date(2026, 11, 27, 3, 59, 0), 4);
   const at0400 = getDayKey(new Date(2026, 11, 27, 4, 0, 0), 4);
   assert.equal(computeReviewQueue(progress, at0359, 'p').length, 0);
   assert.equal(computeReviewQueue(progress, at0400, 'p').length, 1);
 });
 
-test('RV-01..04 & RV-06: rating null, string rating, stage clamping, mastered reset, and queue filtering/tie-breaking', () => {
+test('RV-01..04 & RV-06: rating null, string rating, stage clamping, and queue filtering/tie-breaking', () => {
   const today = '2026-12-27';
 
-  // RV-01: rating:null cases (a)(b)(c)(d)
-  assert.deepEqual(applyReviewRating({ status: 'untouched', review: null }, null, today), {
-    status: 'learning',
-    review: null,
-  });
+  // RV-01: rating:null keeps review unchanged
   assert.deepEqual(
-    applyReviewRating({ status: 'untouched', review: null }, null, today, { markCompleted: true }),
-    {
-      status: 'reviewing',
-      review: { stage: 0, dueOn: '2026-12-28', lastRating: null },
-    }
-  );
-  assert.equal(
-    applyReviewRating({ status: 'mastered', review: { stage: 4, dueOn: null, lastRating: 3 } }, null, today, {
-      markCompleted: true,
-    }).status,
-    'mastered'
+    applySelfRatingToSchedule({ status: 'untouched', passed: false, review: null }, null, today),
+    { review: null, lastSelfRating: null }
   );
   const existingRev = { stage: 2, dueOn: '2027-01-03', lastRating: 3 };
   assert.deepEqual(
-    applyReviewRating({ status: 'learning', review: existingRev }, null, today),
-    { status: 'learning', review: existingRev }
+    applySelfRatingToSchedule({ status: 'reviewing', passed: true, review: existingRev }, null, today),
+    { review: existingRev, lastSelfRating: null }
   );
 
   // RV-02: string '3' treated as 3; 0 and 4 throw
-  const str3 = applyReviewRating({ status: 'learning', review: { stage: 0 } }, '3', today);
+  const str3 = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: { stage: 0 } }, '3', today);
   assert.equal(str3.review.stage, 1);
   assert.equal(str3.review.lastRating, 3);
-  assert.throws(() => applyReviewRating(null, 0, today), /Invalid review rating/);
-  assert.throws(() => applyReviewRating(null, 4, today), /Invalid review rating/);
+  assert.throws(() => applySelfRatingToSchedule(null, 0, today), /Invalid review rating/);
+  assert.throws(() => applySelfRatingToSchedule(null, 4, today), /Invalid review rating/);
 
-  // RV-03: stage 7 rating 2 (+30d), stage -1 rating 2 (+1d), missing stage rating 3 (stage 1, +3d)
-  const clampHi = applyReviewRating({ status: 'reviewing', review: { stage: 7 } }, 2, today);
+  // RV-03: stage 7 rating 2 (+30d), stage -1 rating 2 (+1d), missing stage rating 3 on passed unit (stage 1, +3d)
+  const clampHi = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: { stage: 7 } }, 2, today);
   assert.equal(clampHi.review.stage, 4);
   assert.equal(clampHi.review.dueOn, '2027-01-26');
 
-  const clampLo = applyReviewRating({ status: 'reviewing', review: { stage: -1 } }, 2, today);
+  const clampLo = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: { stage: -1 } }, 2, today);
   assert.equal(clampLo.review.stage, 0);
   assert.equal(clampLo.review.dueOn, '2026-12-28');
 
-  const noStage = applyReviewRating({ status: 'untouched', review: null }, 3, today);
+  const noStage = applySelfRatingToSchedule({ passed: true, status: 'reviewing', review: null }, 3, today);
   assert.equal(noStage.review.stage, 1);
   assert.equal(noStage.review.dueOn, '2026-12-30');
 
-  // RV-04: mastered rated 1 resets to reviewing stage 0 (+1d) and re-enters queue next day
-  const demoted = applyReviewRating(
-    { status: 'mastered', review: { stage: 4, dueOn: null, lastRating: 3 } },
+  // RV-04: passed unit rated 1 resets review stage to 0 (+1d) without returning status
+  const demoted = applySelfRatingToSchedule(
+    { passed: true, status: 'mastered', review: { stage: 4, dueOn: null, lastRating: 3 } },
     1,
     today
   );
-  assert.equal(demoted.status, 'reviewing');
+  assert.equal('status' in demoted, false);
   assert.equal(demoted.review.stage, 0);
   assert.equal(demoted.review.dueOn, '2026-12-28');
 

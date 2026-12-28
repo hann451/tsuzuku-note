@@ -1,5 +1,5 @@
 import { formatLocalISO, getDayKey, getDurationMinutesFloor } from './daykey.js';
-import { applyReviewRating } from './review.js';
+import { applySelfRatingToSchedule } from './review.js';
 import {
   addCompletedTodayEntry,
   removeCompletedTodayEntry,
@@ -167,11 +167,13 @@ export function resolveSessionContext({
       ? Number(unit?.estimatedMin) > 0
         ? Number(unit.estimatedMin)
         : null
-      : targetType === 'task'
-        ? Number(task?.estimateMin) > 0
-          ? Number(task.estimateMin)
-          : null
-        : null;
+      : targetType === 'review'
+        ? 5
+        : targetType === 'task'
+          ? Number(task?.estimateMin) > 0
+            ? Number(task.estimateMin)
+            : null
+          : null;
 
   return {
     targetType,
@@ -263,6 +265,12 @@ export async function saveSessionReflection({
         type: activeSession.ref.type,
         id: activeSession.ref.id || null,
         packId: activeSession.ref.packId || null,
+        ...(activeSession.ref.type === 'review' && Array.isArray(activeSession.ref.unitIds)
+          ? { unitIds: activeSession.ref.unitIds.slice() }
+          : {}),
+        ...(activeSession.ref.type === 'review' && Array.isArray(activeSession.ref.questionIds)
+          ? { questionIds: activeSession.ref.questionIds.slice() }
+          : {}),
       }
     : null;
 
@@ -309,19 +317,36 @@ export async function saveSessionReflection({
   try {
     // P1-1: Write related entities FIRST, then write session body LAST
     if (isExam && progressId) {
-      const reviewed = applyReviewRating(prevUnitProgress, rating, dayKey, {
-        markCompleted: markDone,
-      });
+      const reviewed = applySelfRatingToSchedule(prevUnitProgress, rating, dayKey);
+      const prevStatus = prevUnitProgress?.status || 'untouched';
       await store.put('unitProgress', {
+        ...(prevUnitProgress || {
+          id: progressId,
+          packId: activeSession.ref.packId,
+          unitId: activeSession.ref.id,
+          passed: false,
+          passedAt: null,
+          masteredAt: null,
+          revisit: false,
+          failStreak: 0,
+          mandatoryNextDayReview: false,
+          lastQuizOutcome: null,
+          passSource: null,
+          passCycle: { startedAt: null },
+          coverage: null,
+          legacyReview: null,
+        }),
         id: progressId,
         packId: activeSession.ref.packId,
         unitId: activeSession.ref.id,
         ...(prevUnitProgress?.demo === true ? { demo: true } : {}),
-        status: reviewed.status,
+        status: prevStatus === 'untouched' ? 'learning' : prevStatus,
         review: reviewed.review,
+        lastSelfRating: reviewed.lastSelfRating,
         lastStudiedAt: endIso,
         totalMin: (prevUnitProgress?.totalMin || 0) + durationMin,
         updatedAt: endIso,
+        deletedAt: null,
       });
       wroteUnitProgress = true;
       if (markDone) {

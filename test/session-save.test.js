@@ -19,7 +19,17 @@ test('DP-08: unit session save failure rolls back cleanly and retry never double
     id: progressId,
     packId,
     unitId,
-    status: 'learning',
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-26',
+    revisit: false,
+    failStreak: 0,
+    mandatoryNextDayReview: false,
+    passSource: 'quiz_coverage',
+    passCycle: { startedAt: null },
+    coverage: { total: 5, answered: 5, correct: 4, ratio: 0.8 },
+    lastQuizOutcome: 'passed',
+    lastSelfRating: 2,
     review: { stage: 0, dueOn: '2026-12-27', lastRating: 2 },
     totalMin: 10,
   });
@@ -55,10 +65,15 @@ test('DP-08: unit session save failure rolls back cleanly and retry never double
     /QuotaExceededError/
   );
 
-  // After 1st failed attempt: rolled back completely
+  // After 1st failed attempt: rolled back completely (incl. all P0-1/0-1 pass metadata)
   const upAfterFail = await store.get('unitProgress', progressId);
   assert.equal(upAfterFail.review.stage, 0);
   assert.equal(upAfterFail.totalMin, 10);
+  assert.equal(upAfterFail.passed, true);
+  assert.equal(upAfterFail.passedAt, '2026-12-26');
+  assert.equal(upAfterFail.passSource, 'quiz_coverage');
+  assert.deepEqual(upAfterFail.coverage, { total: 5, answered: 5, correct: 4, ratio: 0.8 });
+  assert.equal(upAfterFail.lastSelfRating, 2);
   const logAfterFail = await store.get('dayLogs', '2026-12-27');
   assert.equal(logAfterFail?.completedToday?.length || 0, 0);
   assert.equal(store.getActiveSession()?.id, 's_dp08');
@@ -348,7 +363,9 @@ test('RV-07: stage 0 unit rated 3 on 2026-12-27 10:00 advances to stage 1 with d
     id: progressId,
     packId: 'fe-sample',
     unitId: 'fe-a-0102',
-    status: 'learning',
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-26',
     review: { stage: 0, dueOn: '2026-12-27', lastRating: 1 },
     totalMin: 0,
   });

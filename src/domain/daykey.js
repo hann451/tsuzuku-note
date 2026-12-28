@@ -41,13 +41,27 @@ export function isBeforeDayStart(date = new Date(), dayStartHour = 4) {
 }
 
 /**
+ * Return true if dayKey is a valid calendar date in "YYYY-MM-DD" format.
+ */
+export function isValidDayKey(dayKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  if (m < 1 || m > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(y, m - 1, d, 12, 0, 0, 0);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+/**
  * Parse a "YYYY-MM-DD" dayKey into a local Date anchored at 12:00:00 (DST-safe).
  */
 export function parseDayKey(dayKey) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey || ''));
-  if (!match) {
+  if (!isValidDayKey(dayKey)) {
     throw new Error(`Invalid dayKey: ${dayKey}`);
   }
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dayKey));
   return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]), 12, 0, 0, 0);
 }
 

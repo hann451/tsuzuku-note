@@ -15,7 +15,12 @@ import {
   getDayKey,
   getDurationMinutesFloor,
 } from '../../domain/daykey.js';
-import { resolveVisualHrefForUnit } from '../../domain/quiz.js';
+import { computeUnitCoverage, isNoQuizUnit, isUnitPassed } from '../../domain/mastery.js';
+import { extractFeSiteQuestionNumbers, resolveVisualHrefForUnit } from '../../domain/quiz.js';
+import {
+  shouldShowQuizImportBanner,
+  tryImportQuizFromClipboardOrFallback,
+} from '../../domain/quizBridge.js';
 import {
   computeActiveElapsedMs,
   discardActiveSession,
@@ -31,6 +36,7 @@ import {
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape } from '../icon.js';
 import { createChip, createChipGroup } from '../components/chip.js';
+import { openQuizImportSheet } from '../components/quiz-import.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
 import { showToast } from '../components/toast.js';
 
@@ -455,6 +461,40 @@ export function openReflectionSheet({
         foot.appendChild(primaryDiscardBtn);
       }
 
+      // P0-1: Show 1-line pass condition & progress above rating buttons for exam units
+      if (isExam && activeSession.ref?.id) {
+        const unitObj = (pack?.units || []).find((u) => u && u.id === activeSession.ref.id) || null;
+        const unitId = activeSession.ref.id;
+        const packId = activeSession.ref.packId || pack?.packId || null;
+        const progressId = packId ? `${packId}:${unitId}` : null;
+        const prevUp =
+          (snap.unitProgress || []).find(
+            (u) =>
+              u &&
+              !u.deletedAt &&
+              ((progressId && u.id === progressId) || (u.unitId === unitId && (!packId || u.packId === packId)))
+          ) || null;
+        const passNote = document.createElement('p');
+        passNote.className = 't-footnote reflect-pass-note';
+        if (unitObj && isNoQuizUnit(unitObj, { pack })) {
+          passNote.textContent = t('session.passConditionNoQuiz');
+        } else if (isUnitPassed(prevUp)) {
+          passNote.textContent = t('session.passConditionPassed');
+        } else {
+          const cov = computeUnitCoverage(unitId, snap.quizAttempts || [], {
+            pack,
+            cycleStartedAt: prevUp?.passCycle?.startedAt || null,
+          });
+          passNote.textContent = t('session.passConditionUnpassed', {
+            n: cov.total,
+            required: cov.requiredCorrect,
+            answered: cov.answered,
+            correct: cov.correct,
+          });
+        }
+        foot.appendChild(passNote);
+      }
+
       const ratingGrid = document.createElement('div');
       ratingGrid.className = 'rating-grid';
       ratingLabels.forEach((lbl, idx) => {
@@ -672,7 +712,33 @@ export function renderSessionScreen(
   }
 
   let links = rawSessionLinks;
-  if (sessionCtx.targetType === 'unit' && sessionCtx.unit) {
+  if (sessionCtx.targetType === 'review') {
+    const ordered = [];
+    const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
+    const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
+    const reviewNums = extractFeSiteQuestionNumbers(activeSession.ref?.questionIds || []);
+    if (quizBase && reviewNums.length > 0) {
+      try {
+        const qu = new URL(quizBase);
+        qu.searchParams.set('ids', reviewNums.join(','));
+        qu.searchParams.set('purpose', 'review');
+        qu.searchParams.set('from', 'note');
+        if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
+          qu.searchParams.set('back', window.location.href);
+        }
+        ordered.push({
+          type: 'quiz',
+          label: `復習を解く（${reviewNums.length}問）`,
+          href: qu.href,
+          external: false,
+          isPrimary: true,
+        });
+      } catch {
+        // ignore invalid base
+      }
+    }
+    links = ordered;
+  } else if (sessionCtx.targetType === 'unit' && sessionCtx.unit) {
     const ordered = [];
     const visualHref = visualHrefForFirst;
     if (visualHref) {
@@ -696,11 +762,21 @@ export function renderSessionScreen(
     }
     const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
     const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
-    if (quizBase && sessionCtx.unit.quiz !== 'none') {
+    const noQuiz = isNoQuizUnit(sessionCtx.unit, { pack });
+    if (quizBase && sessionCtx.unit.quiz !== 'none' && !noQuiz) {
       try {
+        const cov = computeUnitCoverage(sessionCtx.unit.id, snap.quizAttempts || [], {
+          pack,
+          cycleStartedAt: sessionCtx.unitProgress?.passCycle?.startedAt || null,
+        });
+        const remainingAll = cov.remainingIds.length > 0 ? cov.remainingIds : cov.questionIds;
+        const batchNums = extractFeSiteQuestionNumbers(remainingAll.slice(0, 5));
         const qu = new URL(quizBase);
         qu.searchParams.set('unit', sessionCtx.unit.id);
-        qu.searchParams.set('n', '5');
+        if (batchNums.length > 0) {
+          qu.searchParams.set('ids', batchNums.join(','));
+        }
+        qu.searchParams.set('purpose', 'unit');
         qu.searchParams.set('from', 'note');
         if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
           qu.searchParams.set('back', window.location.href);
@@ -768,6 +844,59 @@ export function renderSessionScreen(
 
   if (linksArea.childElementCount > 0) {
     center.appendChild(linksArea);
+  }
+
+  // P1-5 B: Fallback quiz import banner when returning within 2h with 0 auto-synced results
+  if (
+    pack &&
+    shouldShowQuizImportBanner({
+      meta: snap.meta,
+      quizAttempts: snap.quizAttempts || [],
+      nowMs: Date.now(),
+    })
+  ) {
+    const dayStartHour = settings?.dayStartHour ?? 4;
+    const importBanner = document.createElement('div');
+    importBanner.className = 'quiz-import-banner';
+    importBanner.setAttribute('role', 'status');
+
+    const importBtn = document.createElement('button');
+    importBtn.type = 'button';
+    importBtn.className = 'btn btn-secondary btn-sm pressable quiz-import-banner-btn';
+    importBtn.textContent = t('today.quizImportBannerBtn');
+    importBtn.addEventListener('click', async () => {
+      onTouchActivity();
+      const res = await tryImportQuizFromClipboardOrFallback({
+        store,
+        pack,
+        dayStartHour,
+        onFallbackSheet: () => {
+          openQuizImportSheet({
+            store,
+            pack,
+            onImported: () => {
+              importBanner.remove();
+            },
+          });
+        },
+      });
+      if (res.imported) {
+        importBanner.remove();
+        showToast(t('quiz.toastImported', { added: res.added, skipped: res.skipped }));
+      }
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'home-screen-dismiss-btn pressable';
+    dismissBtn.textContent = t('today.quizImportBannerDismiss');
+    dismissBtn.addEventListener('click', async () => {
+      await store.putMeta({ lastQuizOpenedAt: null });
+      importBanner.remove();
+    });
+
+    importBanner.append(importBtn, dismissBtn);
+    center.appendChild(importBanner);
   }
 
   sessionBody.appendChild(center);

@@ -1,8 +1,16 @@
 import { sanitizeAllowedHref, sanitizeHttpsHref, validatePack } from '../content/loader.js';
 
-export const CURRENT_SCHEMA_VERSION = 2;
+export const CURRENT_SCHEMA_VERSION = 3;
 
-export const COLLECTIONS = ['tasks', 'sessions', 'unitProgress', 'dayLogs', 'todos', 'quizAttempts'];
+export const COLLECTIONS = [
+  'tasks',
+  'sessions',
+  'unitProgress',
+  'dayLogs',
+  'todos',
+  'quizAttempts',
+  'mockResults',
+];
 
 function toTimestamp(iso) {
   if (!iso) return 0;
@@ -31,6 +39,9 @@ function sanitizeSettingsLinks(settings) {
       ...next.links,
       quizBase: sanitizeAllowedHref(next.links.quizBase),
       guideBase: sanitizeAllowedHref(next.links.guideBase),
+      ...(next.links.officialExamUrl !== undefined
+        ? { officialExamUrl: sanitizeHttpsHref(next.links.officialExamUrl) }
+        : {}),
     };
   }
   if (next.minLine && typeof next.minLine === 'object') {
@@ -115,6 +126,44 @@ function stripActiveDemoRecords(list) {
 }
 
 /**
+ * Convert legacy meta.officialMocks entries into v3 mockResults collection records.
+ */
+export function convertLegacyOfficialMocks(officialMocks = [], fallbackNowIso = null) {
+  if (!Array.isArray(officialMocks) || officialMocks.length === 0) return [];
+  const nowIso = fallbackNowIso || new Date().toISOString();
+  const out = [];
+  officialMocks.forEach((m, idx) => {
+    if (!m || typeof m !== 'object') return;
+    const subject = m.subject === 'B' ? 'B' : 'A';
+    const rawRate = Number(m.scoreRate);
+    if (!Number.isFinite(rawRate)) return;
+    const correct = Math.max(0, Math.min(100, Math.round(rawRate)));
+    const takenOn =
+      typeof m.at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(m.at)
+        ? m.at.slice(0, 10)
+        : null;
+    const ts = typeof m.at === 'string' && m.at ? m.at : nowIso;
+    const round = m.round === 1 || m.round === 2 ? m.round : null;
+    out.push({
+      id: typeof m.id === 'string' && m.id ? m.id : `mock_legacy_${idx}_${subject}_${takenOn || 'na'}`,
+      packId: typeof m.packId === 'string' && m.packId ? m.packId : 'fe-sample',
+      subject,
+      round,
+      part: 'all',
+      total: 100,
+      correct,
+      legacyRate: true,
+      takenOn,
+      source: 'ipa-public',
+      createdAt: ts,
+      updatedAt: ts,
+      deletedAt: null,
+    });
+  });
+  return out;
+}
+
+/**
  * Migrate an exported payload or local store snapshot up to CURRENT_SCHEMA_VERSION,
  * stripping disallowed link schemes (only https: and obsidian: are retained)
  * and stripping active demo records while keeping tombstones.
@@ -132,14 +181,27 @@ export function migrateData(payload) {
     customPack = validatePack(payload.customPack);
   }
 
+  const baseMockResults = stripActiveDemoRecords(payload?.mockResults);
+  const legacyMocks = convertLegacyOfficialMocks(payload?.meta?.officialMocks);
+  const mockResults =
+    legacyMocks.length > 0
+      ? mergeRecords(baseMockResults, legacyMocks).records
+      : baseMockResults;
+
+  const nextMeta = { ...(payload?.meta || {}), schemaVersion: CURRENT_SCHEMA_VERSION };
+  if ('officialMocks' in nextMeta) {
+    delete nextMeta.officialMocks;
+  }
+
   const result = {
-    meta: { ...(payload?.meta || {}), schemaVersion: CURRENT_SCHEMA_VERSION },
+    meta: nextMeta,
     tasks: stripActiveDemoRecords(payload?.tasks).map(sanitizeTaskLinks),
     sessions: stripActiveDemoRecords(payload?.sessions),
     unitProgress: stripActiveDemoRecords(payload?.unitProgress),
     dayLogs: stripActiveDemoRecords(payload?.dayLogs),
     todos: stripActiveDemoRecords(payload?.todos),
     quizAttempts: stripActiveDemoRecords(payload?.quizAttempts),
+    mockResults,
     settings: sanitizeSettingsLinks(payload?.settings || null),
     customPack,
   };

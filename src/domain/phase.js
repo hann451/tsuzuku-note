@@ -1,7 +1,17 @@
-import { addDays, diffDays, formatShortDateJa } from './daykey.js';
-import { selectDailyReviewBatch, DAILY_REVIEW_LIMIT } from './mastery.js';
+import { addDays, diffDays, formatLocalISO, formatShortDateJa, getDayKey } from './daykey.js';
+import { detectWeakUnits } from './estimate.js';
+import {
+  computeUnitCoverage,
+  DAILY_REVIEW_LIMIT,
+  getUnitQuestionIds,
+  isNoQuizUnit,
+  isUnitPassed,
+  selectDailyReviewBatch,
+} from './mastery.js';
+import { computeQuizStatsByUnit, FE_SITE_Q_UNIT_MAP, resolveAttemptUnitId } from './quiz.js';
 import { computeReviewQueue } from './review.js';
 import { aggregateMinutesByDay, collectMinLineDays, getWeekStartDayKey } from './streak.js';
+import { mutateDayLog, setDayLogMinLineDone } from './today.js';
 
 export const DEFAULT_EXAM_DAYS_AHEAD = 84; // 12 weeks if examDate is unset
 export const FINAL_PHASE_DAYS = 21;
@@ -18,12 +28,6 @@ export const PHASE_LABELS = {
   final: '直前',
   eve: '前日・当日',
 };
-
-function isUnitPassed(up) {
-  if (!up || up.deletedAt) return false;
-  if (up.revisit) return false;
-  return up.status === 'mastered' || up.passed === true || up.status === 'reviewing';
-}
 
 function getOrderedPackUnits(pack, deferredSet = new Set()) {
   if (!pack || !Array.isArray(pack.units)) return [];
@@ -67,6 +71,7 @@ export function computeStudyPhase({
   unitProgress = [],
   pack = null,
   deferredUnitIds = [],
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
 } = {}) {
   const isDefaultExamDate = !examDate || !/^\d{4}-\d{2}-\d{2}$/.test(examDate);
   const effectiveExamDate = isDefaultExamDate
@@ -75,7 +80,9 @@ export function computeStudyPhase({
   const daysUntilExam = diffDays(todayKey, effectiveExamDate);
 
   const deferredSet = new Set(deferredUnitIds || []);
-  const orderedUnits = getOrderedPackUnits(pack, deferredSet);
+  const orderedUnits = getOrderedPackUnits(pack, deferredSet).filter(
+    (u) => !isNoQuizUnit(u, { pack, qUnitMap })
+  );
   const progByUnit = buildProgressMap(unitProgress, pack?.packId);
 
   let passedCount = 0;
@@ -254,16 +261,79 @@ export function computeStreakWithRestAllowance({
   };
 }
 
+function findNextUnrecordedMockPart(subject, mockResults = []) {
+  const totalParts = subject === 'A' ? 3 : 4;
+  const questions = subject === 'A' ? 20 : 5;
+  const active = (mockResults || []).filter(
+    (m) => m && !m.deletedAt && m.subject === subject && Number(m.total) > 0
+  );
+
+  // Track which rounds have a full 'all' recording, and which specific parts are recorded per round
+  const fullRounds = new Set();
+  let unroundedFullCount = 0;
+  const partsByRound = { 1: new Set(), 2: new Set() };
+
+  for (const m of active) {
+    if (m.part === 'all') {
+      if (m.round === 1 || m.round === 2) {
+        fullRounds.add(m.round);
+      } else {
+        unroundedFullCount += 1;
+      }
+      continue;
+    }
+    const pNum = Number(m.part);
+    if (Number.isInteger(pNum) && pNum >= 1 && pNum <= totalParts) {
+      const r = m.round === 2 ? 2 : 1;
+      partsByRound[r].add(pNum);
+    }
+  }
+
+  for (const r of [1, 2]) {
+    if (!fullRounds.has(r) && unroundedFullCount > 0) {
+      fullRounds.add(r);
+      unroundedFullCount -= 1;
+    }
+  }
+
+  for (const round of [1, 2]) {
+    if (fullRounds.has(round)) continue;
+    for (let part = 1; part <= totalParts; part += 1) {
+      if (!partsByRound[round].has(part)) {
+        const title =
+          round === 1
+            ? `公開問題 科目${subject}（${part}/${totalParts}・${questions}問）`
+            : `公開問題 科目${subject} 2回目（${part}/${totalParts}・${questions}問）`;
+        return {
+          mode: subject === 'A' ? 'mock_a' : 'mock_b',
+          kind: 'mock',
+          subject,
+          round,
+          part,
+          totalParts,
+          questions,
+          title,
+          minutes: 15,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
- * Compute chunked official mock exam schedule for the final 21 days (claude-pass.out.md §1 & 便5):
+ * Compute chunked official mock exam schedule for the final 21 days (P0-3):
  * - <= 1 day: keyPoint review only (no new questions)
  * - 2..5 days: review & weak-point cleanup only (no new mock exams)
- * - 6..21 days: Subject A (20q x 3d, 2 rounds) + Subject B (5q x 4d, 2 rounds) with review days in between
+ * - 6..21 days: Picks the first unrecorded part for that day's subject based on `mockResults`;
+ *   when all parts of both rounds for that subject are recorded, switches to review day.
  */
-export function computeFinalMockSchedule({ daysUntilExam, todayKey }) {
+export function computeFinalMockSchedule({ daysUntilExam, todayKey, mockResults = [] }) {
   if (daysUntilExam <= EVE_PHASE_DAYS) {
     return {
       mode: 'eve_keypoints',
+      kind: 'keypoints',
       title: '要点（keyPoint）を見直す',
       minutes: 10,
       newMockAllowed: false,
@@ -273,35 +343,64 @@ export function computeFinalMockSchedule({ daysUntilExam, todayKey }) {
   if (daysUntilExam <= NO_NEW_MOCK_DAYS) {
     return {
       mode: 'final_review_only',
+      kind: 'final_review_only',
       title: 'これまでの見直しと復習',
       minutes: 15,
       newMockAllowed: false,
       detail: '新しい模試は出さず、間違えた単元を見直します',
     };
   }
-  // Days 21 down to 6 (16 days): cycle through A(20x3) -> review -> B(5x4) -> review -> round 2
+  // Days 21 down to 6 (16 days): schedule subject A / B mock days and review days
   const dayIndex = Math.max(0, FINAL_PHASE_DAYS - daysUntilExam); // 0 on day 21 .. 15 on day 6
-  const cycle = [
-    { mode: 'mock_a', round: 1, part: 1, totalParts: 3, questions: 20, title: '公開問題 科目A（1/3・20問）', minutes: 15 },
-    { mode: 'mock_a', round: 1, part: 2, totalParts: 3, questions: 20, title: '公開問題 科目A（2/3・20問）', minutes: 15 },
-    { mode: 'mock_a', round: 1, part: 3, totalParts: 3, questions: 20, title: '公開問題 科目A（3/3・20問）', minutes: 15 },
-    { mode: 'mock_review', round: 1, title: '科目A 模試の見直し', minutes: 10 },
-    { mode: 'mock_b', round: 1, part: 1, totalParts: 4, questions: 5, title: '公開問題 科目B（1/4・5問）', minutes: 15 },
-    { mode: 'mock_b', round: 1, part: 2, totalParts: 4, questions: 5, title: '公開問題 科目B（2/4・5問）', minutes: 15 },
-    { mode: 'mock_b', round: 1, part: 3, totalParts: 4, questions: 5, title: '公開問題 科目B（3/4・5問）', minutes: 15 },
-    { mode: 'mock_b', round: 1, part: 4, totalParts: 4, questions: 5, title: '公開問題 科目B（4/4・5問）', minutes: 15 },
-    { mode: 'mock_review', round: 1, title: '科目B 模試の見直し', minutes: 10 },
-    { mode: 'mock_a', round: 2, part: 1, totalParts: 3, questions: 20, title: '公開問題 科目A 2回目（1/3・20問）', minutes: 15 },
-    { mode: 'mock_a', round: 2, part: 2, totalParts: 3, questions: 20, title: '公開問題 科目A 2回目（2/3・20問）', minutes: 15 },
-    { mode: 'mock_a', round: 2, part: 3, totalParts: 3, questions: 20, title: '公開問題 科目A 2回目（3/3・20問）', minutes: 15 },
-    { mode: 'mock_b', round: 2, part: 1, totalParts: 4, questions: 5, title: '公開問題 科目B 2回目（1/4・5問）', minutes: 15 },
-    { mode: 'mock_b', round: 2, part: 2, totalParts: 4, questions: 5, title: '公開問題 科目B 2回目（2/4・5問）', minutes: 15 },
-    { mode: 'mock_b', round: 2, part: 3, totalParts: 4, questions: 5, title: '公開問題 科目B 2回目（3/4・5問）', minutes: 15 },
-    { mode: 'mock_b', round: 2, part: 4, totalParts: 4, questions: 5, title: '公開問題 科目B 2回目（4/4・5問）', minutes: 15 },
+  const daySlots = [
+    { kind: 'mock', subject: 'A' },
+    { kind: 'mock', subject: 'A' },
+    { kind: 'mock', subject: 'A' },
+    { kind: 'mock_review', subject: 'A', round: 1, title: '科目A 模試の見直し', minutes: 10 },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock_review', subject: 'B', round: 1, title: '科目B 模試の見直し', minutes: 10 },
+    { kind: 'mock', subject: 'A' },
+    { kind: 'mock', subject: 'A' },
+    { kind: 'mock', subject: 'A' },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock', subject: 'B' },
+    { kind: 'mock', subject: 'B' },
   ];
-  const slot = cycle[dayIndex % cycle.length];
+  const slot = daySlots[dayIndex % daySlots.length];
+
+  if (slot.kind === 'mock') {
+    const nextPart = findNextUnrecordedMockPart(slot.subject, mockResults);
+    if (nextPart) {
+      return {
+        ...nextPart,
+        newMockAllowed: true,
+        todayKey,
+      };
+    }
+    return {
+      mode: 'mock_review',
+      kind: 'mock_review',
+      subject: slot.subject,
+      round: 2,
+      title: `科目${slot.subject} 模試の見直し`,
+      minutes: 10,
+      newMockAllowed: true,
+      allPartsRecorded: true,
+      todayKey,
+    };
+  }
+
   return {
-    ...slot,
+    mode: 'mock_review',
+    kind: 'mock_review',
+    subject: slot.subject,
+    round: slot.round,
+    title: slot.title,
+    minutes: slot.minutes,
     newMockAllowed: true,
     todayKey,
   };
@@ -331,6 +430,423 @@ export function suggestDeferUnits({ pack, unitProgress = [], deferredUnitIds = [
   return picked;
 }
 
+function selectFinalReviewUnitId({
+  pack,
+  orderedUnits,
+  progByUnit,
+  quizAttempts,
+  revisitUnit,
+  dayStartHour,
+  qUnitMap,
+}) {
+  const weakUnits = detectWeakUnits({
+    pack,
+    unitProgress: Array.from(progByUnit.values()),
+    quizAttempts,
+    dayStartHour,
+    qUnitMap,
+  });
+  if (weakUnits.length > 0) return weakUnits[0].unitId;
+  if (revisitUnit) return revisitUnit.id;
+
+  const eligible = orderedUnits.filter((u) => !isNoQuizUnit(u, { pack, qUnitMap }));
+  if (eligible.length === 0) return orderedUnits[0]?.id || null;
+
+  // Fallback: lowest accuracy studied unit, else highest examWeight + oldest lastStudiedAt (avoids hardcoded unit 1)
+  const statsMap = computeQuizStatsByUnit(quizAttempts, { dayStartHour, pack, qUnitMap });
+  const studiedWithStats = eligible
+    .filter((u) => (statsMap.get(u.id)?.total || 0) > 0)
+    .slice()
+    .sort((a, b) => {
+      const accA = statsMap.get(a.id)?.accuracy ?? 100;
+      const accB = statsMap.get(b.id)?.accuracy ?? 100;
+      if (accA !== accB) return accA - accB;
+      return (Number(b.examWeight) || 0) - (Number(a.examWeight) || 0);
+    });
+  if (studiedWithStats.length > 0) return studiedWithStats[0].id;
+
+  const byWeightAndAge = eligible.slice().sort((a, b) => {
+    const wDiff = (Number(b.examWeight) || 0.02) - (Number(a.examWeight) || 0.02);
+    if (Math.abs(wDiff) > 1e-6) return wDiff;
+    const tA = progByUnit.get(a.id)?.lastStudiedAt || '';
+    const tB = progByUnit.get(b.id)?.lastStudiedAt || '';
+    if (tA !== tB) return tA < tB ? -1 : 1;
+    return (a.order ?? 0) - (b.order ?? 0);
+  });
+  return byWeightAndAge[0]?.id || null;
+}
+
+/**
+ * Select the target unit for consolidate-phase weak-unit retry (P1-2).
+ * Strict priority order (never hardcoded to unit 1):
+ * 1. detectWeakUnits()[0]
+ * 2. revisit unit ("要再訪")
+ * 3. lowest-accuracy passed unit
+ * 4. highest examWeight + oldest lastStudiedAt unit
+ */
+export function selectConsolidateWeakUnit({
+  pack,
+  orderedUnits = [],
+  progByUnit = new Map(),
+  quizAttempts = [],
+  revisitUnit = null,
+  dayStartHour = 4,
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
+} = {}) {
+  const eligible = orderedUnits.filter((u) => u && !isNoQuizUnit(u, { pack, qUnitMap }));
+  if (eligible.length === 0) return null;
+  const eligibleById = new Map(eligible.map((u) => [u.id, u]));
+
+  // 1. detectWeakUnits()[0]
+  const weakUnits = detectWeakUnits({
+    pack,
+    unitProgress: Array.from(progByUnit.values()),
+    quizAttempts,
+    dayStartHour,
+    qUnitMap,
+  });
+  for (const w of weakUnits) {
+    if (eligibleById.has(w.unitId)) return eligibleById.get(w.unitId);
+  }
+
+  // 2. revisit unit
+  if (revisitUnit && eligibleById.has(revisitUnit.id)) {
+    return eligibleById.get(revisitUnit.id);
+  }
+
+  // 3. Lowest accuracy among passed units with quiz stats
+  const statsMap = computeQuizStatsByUnit(quizAttempts, { dayStartHour, pack, qUnitMap });
+  const passedWithStats = eligible
+    .filter((u) => isUnitPassed(progByUnit.get(u.id)) && (statsMap.get(u.id)?.total || 0) > 0)
+    .slice()
+    .sort((a, b) => {
+      const accA = statsMap.get(a.id)?.accuracy ?? 100;
+      const accB = statsMap.get(b.id)?.accuracy ?? 100;
+      if (accA !== accB) return accA - accB;
+      const wDiff = (Number(b.examWeight) || 0.02) - (Number(a.examWeight) || 0.02);
+      if (Math.abs(wDiff) > 1e-6) return wDiff;
+      const tA = progByUnit.get(a.id)?.lastStudiedAt || '';
+      const tB = progByUnit.get(b.id)?.lastStudiedAt || '';
+      if (tA !== tB) return tA < tB ? -1 : 1;
+      return (a.order ?? 0) - (b.order ?? 0);
+    });
+  if (passedWithStats.length > 0) return passedWithStats[0];
+
+  // 4. Highest examWeight & oldest lastStudiedAt (never hardcoded orderedUnits[0])
+  const byWeightAndAge = eligible.slice().sort((a, b) => {
+    const wDiff = (Number(b.examWeight) || 0.02) - (Number(a.examWeight) || 0.02);
+    if (Math.abs(wDiff) > 1e-6) return wDiff;
+    const tA = progByUnit.get(a.id)?.lastStudiedAt || '';
+    const tB = progByUnit.get(b.id)?.lastStudiedAt || '';
+    if (tA !== tB) return tA < tB ? -1 : 1;
+    return (a.order ?? 0) - (b.order ?? 0);
+  });
+  return byWeightAndAge[0] || null;
+}
+
+/**
+ * Pick concrete question IDs for a daily review step (P1-1 + Swarm #1):
+ * - Up to 1 question per due unit, max `limit` (3) total questions.
+ * - Prefers unresolved wrong answers in each unit; falls back to the question attempted longest ago (or never attempted).
+ * - Guarantees label count === questionIds.length and never exposes overwhelming backlog totals.
+ */
+export function buildReviewStep(
+  reviewItems = [],
+  quizAttempts = [],
+  { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP, dayStartHour = 4, limit = DAILY_REVIEW_LIMIT } = {}
+) {
+  const safeLimit = Math.max(0, Math.min(DAILY_REVIEW_LIMIT, Math.floor(Number(limit) || DAILY_REVIEW_LIMIT)));
+  if (!Array.isArray(reviewItems) || reviewItems.length === 0 || safeLimit === 0) return null;
+
+  const statsMap = computeQuizStatsByUnit(quizAttempts, { dayStartHour, pack, qUnitMap });
+
+  // Build latest attempt timestamp per question ID for oldest-attempted fallback
+  const latestAtMsByQ = new Map();
+  for (const att of quizAttempts || []) {
+    if (!att || att.deletedAt || !att.q || att.syllabus === 'old-only') continue;
+    const ms = att.at && Number.isFinite(Date.parse(att.at)) ? Date.parse(att.at) : 0;
+    const prev = latestAtMsByQ.get(att.q);
+    if (prev == null || ms > prev) {
+      latestAtMsByQ.set(att.q, ms);
+    }
+  }
+
+  const pickedUnits = [];
+  const pickedQuestions = [];
+  const usedQuestions = new Set();
+
+  for (const item of reviewItems) {
+    if (pickedQuestions.length >= safeLimit) break;
+    if (!item?.unitId) continue;
+
+    const unitQuestions = getUnitQuestionIds(item.unitId, { pack, qUnitMap });
+    if (unitQuestions.length === 0) continue;
+    const unitQSet = new Set(unitQuestions);
+
+    const unitStats = statsMap.get(item.unitId);
+    const unresolvedWrong = (unitStats?.unresolvedWrongIds || []).filter(
+      (qId) => unitQSet.has(qId) && !usedQuestions.has(qId)
+    );
+
+    let chosenQId = null;
+    if (unresolvedWrong.length > 0) {
+      // Pick oldest-attempted unresolved wrong question deterministically
+      chosenQId = unresolvedWrong
+        .slice()
+        .sort((a, b) => {
+          const ma = latestAtMsByQ.has(a) ? latestAtMsByQ.get(a) : -Infinity;
+          const mb = latestAtMsByQ.has(b) ? latestAtMsByQ.get(b) : -Infinity;
+          if (ma !== mb) return ma - mb;
+          return unitQuestions.indexOf(a) - unitQuestions.indexOf(b);
+        })[0];
+    } else {
+      const candidates = unitQuestions.filter((qId) => !usedQuestions.has(qId));
+      if (candidates.length > 0) {
+        chosenQId = candidates
+          .slice()
+          .sort((a, b) => {
+            const ma = latestAtMsByQ.has(a) ? latestAtMsByQ.get(a) : -Infinity;
+            const mb = latestAtMsByQ.has(b) ? latestAtMsByQ.get(b) : -Infinity;
+            if (ma !== mb) return ma - mb;
+            return unitQuestions.indexOf(a) - unitQuestions.indexOf(b);
+          })[0];
+      }
+    }
+
+    if (chosenQId) {
+      usedQuestions.add(chosenQId);
+      pickedUnits.push(item.unitId);
+      pickedQuestions.push(chosenQId);
+    }
+  }
+
+  if (pickedQuestions.length === 0) return null;
+
+  return {
+    id: 'review',
+    kind: 'review',
+    label: `復習 ${pickedQuestions.length}問（${pickedUnits.length}単元）`,
+    minutes: 5,
+    isMinLine: true,
+    unitIds: pickedUnits,
+    reviewUnitIds: pickedUnits,
+    questionIds: pickedQuestions,
+    unitId: pickedUnits[0],
+  };
+}
+
+function pickWeakRetryQuestionIds(
+  unitId,
+  quizAttempts = [],
+  { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP, dayStartHour = 4, limit = 5 } = {}
+) {
+  const unitQuestions = getUnitQuestionIds(unitId, { pack, qUnitMap });
+  if (unitQuestions.length === 0) return [];
+  const statsMap = computeQuizStatsByUnit(quizAttempts, { dayStartHour, pack, qUnitMap });
+  const wrongSet = new Set(statsMap.get(unitId)?.unresolvedWrongIds || []);
+  const wrongFirst = unitQuestions.filter((q) => wrongSet.has(q));
+  const rest = unitQuestions.filter((q) => !wrongSet.has(q));
+  return [...wrongFirst, ...rest].slice(0, limit);
+}
+
+/**
+ * Determine whether a locked dayLog.oneMovePlan should be reused for today (P1-3).
+ * Regenerates only when study phase, examDate, or packId changed.
+ */
+export function shouldReuseOneMovePlan(savedPlan, { phase, examDate = null, packId = null } = {}) {
+  if (!savedPlan || !Array.isArray(savedPlan.steps) || savedPlan.steps.length === 0) return false;
+  if (savedPlan.phase !== phase) return false;
+  if ((savedPlan.examDate || null) !== (examDate || null)) return false;
+  if (savedPlan.packId && packId && savedPlan.packId !== packId) return false;
+  return true;
+}
+
+/**
+ * Evaluate per-step completion status against today's records (P1-3 + Swarm #2).
+ * Note: Quiz/review steps complete as soon as the assigned questions are answered today,
+ * regardless of pass/fail (`dailyDone` is decoupled from `unitPassed`).
+ */
+export function evaluateOneMovePlanCompletion(
+  steps = [],
+  {
+    todayKey,
+    dayStartHour = 4,
+    sessions = [],
+    quizAttempts = [],
+    mockResults = [],
+    unitProgress = [],
+    dayLog = null,
+    pack = null,
+    qUnitMap = FE_SITE_Q_UNIT_MAP,
+  } = {}
+) {
+  const progByUnit = buildProgressMap(unitProgress, pack?.packId);
+
+  const todayUnitSessionIds = new Set();
+  let hasReviewSessionToday = false;
+  for (const s of sessions || []) {
+    if (!s || s.deletedAt || s.dayKey !== todayKey) continue;
+    if (s.ref?.type === 'unit' && s.ref?.id) {
+      todayUnitSessionIds.add(s.ref.id);
+    } else if (s.ref?.type === 'review') {
+      hasReviewSessionToday = true;
+    }
+  }
+
+  const todayAnsweredQIds = new Set();
+  const todayAnsweredUnitIds = new Set();
+  for (const att of quizAttempts || []) {
+    if (!att || att.deletedAt || !att.at) continue;
+    const d = new Date(att.at);
+    if (Number.isNaN(d.getTime())) continue;
+    if (getDayKey(d, dayStartHour) !== todayKey) continue;
+    if (att.q) todayAnsweredQIds.add(att.q);
+    const uid = resolveAttemptUnitId(att, { pack, qUnitMap }) || att.u;
+    if (uid) todayAnsweredUnitIds.add(uid);
+  }
+
+  let keypointsDoneToday = false;
+  if (dayLog?.keypointsDoneAt) {
+    if (dayLog.keypointsDoneAt === todayKey) {
+      keypointsDoneToday = true;
+    } else {
+      const kd = new Date(dayLog.keypointsDoneAt);
+      if (!Number.isNaN(kd.getTime()) && getDayKey(kd, dayStartHour) === todayKey) {
+        keypointsDoneToday = true;
+      }
+    }
+  }
+
+  const isMockStepDone = (step) =>
+    (mockResults || []).some((m) => {
+      if (!m || m.deletedAt || m.subject !== step.subject) return false;
+      if (Number(m.total) <= 0) return false;
+      if (m.part === 'all') {
+        const stepRound = step.round === 2 ? 2 : 1;
+        return m.round === stepRound || m.takenOn === todayKey;
+      }
+      const mRound = m.round === 2 ? 2 : 1;
+      const stepRound = step.round === 2 ? 2 : 1;
+      return mRound === stepRound && Number(m.part) === Number(step.part);
+    });
+
+  const evaluated = (steps || []).map((step) => {
+    let done = false;
+    const kind = step?.kind;
+    if (kind === 'visual' || kind === 'guide') {
+      done = Boolean(step.unitId && todayUnitSessionIds.has(step.unitId));
+    } else if (kind === 'quiz') {
+      const up = step.unitId ? progByUnit.get(step.unitId) : null;
+      const passedToday = Boolean(isUnitPassed(up) && up?.passedAt === todayKey);
+      if (Array.isArray(step.questionIds) && step.questionIds.length > 0) {
+        done = step.questionIds.every((qId) => todayAnsweredQIds.has(qId)) || passedToday;
+      } else {
+        done = Boolean((step.unitId && todayAnsweredUnitIds.has(step.unitId)) || passedToday);
+      }
+    } else if (kind === 'review') {
+      if (Array.isArray(step.questionIds) && step.questionIds.length > 0) {
+        done = step.questionIds.every((qId) => todayAnsweredQIds.has(qId));
+      } else {
+        done = hasReviewSessionToday;
+      }
+    } else if (kind === 'mock') {
+      done = isMockStepDone(step);
+    } else if (kind === 'keypoints') {
+      done = keypointsDoneToday;
+    } else if (
+      kind === 'subject_b' ||
+      kind === 'mock_review' ||
+      kind === 'review_wrong' ||
+      kind === 'final_review_only'
+    ) {
+      const up = step.unitId ? progByUnit.get(step.unitId) : null;
+      const passedToday = Boolean(isUnitPassed(up) && up?.passedAt === todayKey);
+      done = Boolean(
+        step.unitId &&
+          (todayUnitSessionIds.has(step.unitId) ||
+            todayAnsweredUnitIds.has(step.unitId) ||
+            passedToday)
+      );
+    }
+    return { ...step, done };
+  });
+
+  const completedCount = evaluated.filter((s) => s.done).length;
+  const dailyDone = evaluated.length > 0 && completedCount === evaluated.length;
+  const firstStepDone = Boolean(evaluated[0]?.done);
+  const nextIncompleteStep = evaluated.find((s) => !s.done) || null;
+
+  return {
+    steps: evaluated,
+    completedCount,
+    dailyDone,
+    firstStepDone,
+    nextIncompleteStep,
+  };
+}
+
+/**
+ * Persist today's locked oneMovePlan into dayLogs[todayKey].oneMovePlan (P1-3).
+ */
+export async function persistTodayOneMovePlan(store, todayKey, oneMovePlan) {
+  if (!store || !todayKey || !oneMovePlan || !Array.isArray(oneMovePlan.steps) || oneMovePlan.steps.length === 0) {
+    return null;
+  }
+  return mutateDayLog(store, todayKey, (log) => ({
+    ...log,
+    oneMovePlan,
+  }));
+}
+
+/**
+ * Idempotently sync dayLog.minLineDone = true when step 1 of today's plan is done (P1-4).
+ */
+export async function syncMinLineFromPlan(store, { todayKey, oneMove } = {}) {
+  if (!store || !todayKey || !oneMove || !Array.isArray(oneMove.steps) || oneMove.steps.length === 0) {
+    return { updated: false, minLineDone: false };
+  }
+  if (!oneMove.steps[0]?.done) {
+    return { updated: false, minLineDone: false };
+  }
+  const existing = await store.get('dayLogs', todayKey);
+  if (existing?.minLineDone === true) {
+    return { updated: false, minLineDone: true };
+  }
+  await setDayLogMinLineDone(store, todayKey, true);
+  return { updated: true, minLineDone: true };
+}
+
+/**
+ * Decide whether the standalone "最小ライン：…" row at the bottom of Today should be rendered (P1-4).
+ * Hidden whenever the "今日の1手" card is active; shown only when no exam pack or lightMode is ON.
+ */
+export function shouldShowStandaloneMinLineRow({ lightMode = false, oneMove = null } = {}) {
+  if (lightMode) return true;
+  if (!oneMove || !Array.isArray(oneMove.steps) || oneMove.steps.length === 0) return true;
+  return false;
+}
+
+function buildQuizCoverageStep(unit, up, quizAttempts, { pack, qUnitMap, isMinLine }) {
+  const cov = computeUnitCoverage(unit.id, quizAttempts, {
+    pack,
+    qUnitMap,
+    cycleStartedAt: up?.passCycle?.startedAt || null,
+  });
+  const remainingAll = cov.remainingIds.length > 0 ? cov.remainingIds : cov.questionIds;
+  const questionIds = remainingAll.slice(0, 5);
+  const remaining = remainingAll.length;
+  return {
+    id: `quiz-${unit.id}`,
+    kind: 'quiz',
+    label: `『${unit.title}』の問題を解く（残り${remaining}問）`,
+    minutes: 5,
+    unitId: unit.id,
+    questionIds,
+    remaining,
+    isMinLine,
+  };
+}
+
 /**
  * Compute "今日の1手" single card (max 3 ~5-minute chunks, 1 primary CTA) (claude-pass.out.md §1 & §2).
  */
@@ -338,12 +854,16 @@ export function computeTodayOneMove({
   pack,
   unitProgress = [],
   quizAttempts = [],
+  mockResults = [],
   sessions = [],
   dayLogs = [],
+  dayLog = null,
   settings = {},
   todayKey,
   dayStartHour = 4,
   deferredUnitIds = [],
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
+  nowIso = null,
 } = {}) {
   const phaseInfo = computeStudyPhase({
     examDate: settings?.examDate || null,
@@ -351,6 +871,7 @@ export function computeTodayOneMove({
     unitProgress,
     pack,
     deferredUnitIds,
+    qUnitMap,
   });
   const gap = computeGapAdjustment({ sessions, dayLogs, todayKey });
   const continuity = computeStreakWithRestAllowance({ sessions, dayLogs, todayKey });
@@ -396,26 +917,51 @@ export function computeTodayOneMove({
     continuity.totalStudyDays > 0 &&
     continuity.totalStudyDays % SUBJECT_B_CADENCE_INTERVAL === 0;
 
-  // Unpassed started units (backlog limit = 2)
+  // Unpassed started units (P0-2: status !== 'untouched' && !isUnitPassed, excluding no_quiz)
   const startedUnpassed = orderedUnits.filter((u) => {
+    if (isNoQuizUnit(u, { pack, qUnitMap })) return false;
     const up = progByUnit.get(u.id);
-    return up && !up.deletedAt && up.status === 'learning' && !isUnitPassed(up);
+    return up && !up.deletedAt && up.status !== 'untouched' && !isUnitPassed(up);
   });
   const nextUntouchedUnit =
-    orderedUnits.find((u) => !progByUnit.get(u.id) || progByUnit.get(u.id).status === 'untouched') ||
+    orderedUnits.find((u) => {
+      const up = progByUnit.get(u.id);
+      return !up || up.status === 'untouched';
+    }) || null;
+  const nextUnpassedUnit =
+    startedUnpassed[0] ||
+    orderedUnits.find(
+      (u) => !isNoQuizUnit(u, { pack, qUnitMap }) && !isUnitPassed(progByUnit.get(u.id))
+    ) ||
     null;
   const nextSubjectBUnit =
-    orderedUnits.find((u) => u.subject === 'B' && !isUnitPassed(progByUnit.get(u.id))) ||
-    orderedUnits.find((u) => u.subject === 'B') ||
+    orderedUnits.find(
+      (u) =>
+        u.subject === 'B' &&
+        !isNoQuizUnit(u, { pack, qUnitMap }) &&
+        !isUnitPassed(progByUnit.get(u.id))
+    ) ||
+    orderedUnits.find((u) => u.subject === 'B' && !isNoQuizUnit(u, { pack, qUnitMap })) ||
     null;
   const revisitUnit = orderedUnits.find((u) => progByUnit.get(u.id)?.revisit === true) || null;
+
+  const reviewStep = buildReviewStep(dailyReview.items, quizAttempts, {
+    pack,
+    qUnitMap,
+    dayStartHour,
+    limit: DAILY_REVIEW_LIMIT,
+  });
 
   const steps = [];
   let activeUnit = null;
   let mockSchedule = null;
 
   if (phaseInfo.phase === 'eve') {
-    mockSchedule = computeFinalMockSchedule({ daysUntilExam: phaseInfo.daysUntilExam, todayKey });
+    mockSchedule = computeFinalMockSchedule({
+      daysUntilExam: phaseInfo.daysUntilExam,
+      todayKey,
+      mockResults,
+    });
     steps.push({
       id: 'eve-keypoints',
       kind: 'keypoints',
@@ -425,31 +971,54 @@ export function computeTodayOneMove({
       note: '新しい問題は出さず、要点だけを確認',
     });
   } else if (phaseInfo.phase === 'final') {
-    mockSchedule = computeFinalMockSchedule({ daysUntilExam: phaseInfo.daysUntilExam, todayKey });
-    if (dailyReview.items.length > 0) {
+    mockSchedule = computeFinalMockSchedule({
+      daysUntilExam: phaseInfo.daysUntilExam,
+      todayKey,
+      mockResults,
+    });
+    const reviewTargetUnitId = selectFinalReviewUnitId({
+      pack,
+      orderedUnits,
+      progByUnit,
+      quizAttempts,
+      revisitUnit,
+      dayStartHour,
+      qUnitMap,
+    });
+
+    if (reviewStep) {
+      steps.push(reviewStep);
+    }
+    if (mockSchedule.kind === 'mock') {
       steps.push({
-        id: 'review',
-        kind: 'review',
-        label: `復習 ${dailyReview.items.length}問`,
-        minutes: 5,
-        isMinLine: true,
-        reviewUnitIds: dailyReview.items.map((r) => r.unitId),
-        unitId: dailyReview.items[0].unitId,
+        id: `final-mock-${mockSchedule.subject.toLowerCase()}-r${mockSchedule.round}-p${mockSchedule.part}`,
+        kind: 'mock',
+        subject: mockSchedule.subject,
+        round: mockSchedule.round,
+        part: mockSchedule.part,
+        totalParts: mockSchedule.totalParts,
+        questions: mockSchedule.questions,
+        label: mockSchedule.title,
+        minutes: mockSchedule.minutes,
+        isMinLine: steps.length === 0,
+      });
+    } else {
+      steps.push({
+        id: `final-${mockSchedule.mode}`,
+        kind: mockSchedule.mode,
+        label: mockSchedule.title,
+        minutes: mockSchedule.minutes,
+        unitId: reviewTargetUnitId,
+        isMinLine: steps.length === 0,
       });
     }
-    steps.push({
-      id: `final-${mockSchedule.mode}`,
-      kind: mockSchedule.mode,
-      label: mockSchedule.title,
-      minutes: mockSchedule.minutes,
-      isMinLine: steps.length === 0,
-    });
     if (steps.length < 3) {
       steps.push({
         id: 'final-check',
         kind: 'review_wrong',
         label: '間違えた単元を見直す',
         minutes: 5,
+        unitId: reviewTargetUnitId,
         isMinLine: false,
       });
     }
@@ -465,26 +1034,33 @@ export function computeTodayOneMove({
       note: '3日に1回の科目B演習',
     });
   } else if (phaseInfo.phase === 'consolidate') {
-    if (dailyReview.items.length > 0) {
-      steps.push({
-        id: 'review',
-        kind: 'review',
-        label: `復習 ${dailyReview.items.length}問`,
-        minutes: 5,
-        isMinLine: true,
-        reviewUnitIds: dailyReview.items.map((r) => r.unitId),
-        unitId: dailyReview.items[0].unitId,
-      });
+    if (reviewStep) {
+      steps.push(reviewStep);
     }
-    const targetWeak = revisitUnit || orderedUnits[0] || null;
+    const targetWeak = selectConsolidateWeakUnit({
+      pack,
+      orderedUnits,
+      progByUnit,
+      quizAttempts,
+      revisitUnit,
+      dayStartHour,
+      qUnitMap,
+    });
     if (targetWeak) {
       activeUnit = targetWeak;
+      const weakQuestionIds = pickWeakRetryQuestionIds(targetWeak.id, quizAttempts, {
+        pack,
+        qUnitMap,
+        dayStartHour,
+        limit: 5,
+      });
       steps.push({
         id: `weak-${targetWeak.id}`,
         kind: 'quiz',
         label: `『${targetWeak.title}』をやり直す`,
         minutes: 5,
         unitId: targetWeak.id,
+        questionIds: weakQuestionIds,
         isMinLine: steps.length === 0,
       });
     }
@@ -500,56 +1076,111 @@ export function computeTodayOneMove({
     }
   } else {
     // Initial learning phase
-    if (dailyReview.items.length > 0) {
-      steps.push({
-        id: 'review',
-        kind: 'review',
-        label: `復習 ${dailyReview.items.length}問`,
-        minutes: 5,
-        isMinLine: true,
-        reviewUnitIds: dailyReview.items.map((r) => r.unitId),
-        unitId: dailyReview.items[0].unitId,
-      });
+    if (reviewStep) {
+      steps.push(reviewStep);
     }
 
     if (startedUnpassed.length >= UNPASSED_BACKLOG_LIMIT) {
-      // Backlog rule: >= 2 unpassed started units -> finish their 5-question quiz first
+      // Backlog rule: >= 2 unpassed started units -> finish remaining quiz questions first
       activeUnit = startedUnpassed[0];
-      steps.push({
-        id: `quiz-${activeUnit.id}`,
-        kind: 'quiz',
-        label: `『${activeUnit.title}』を5問解く`,
-        minutes: 5,
-        unitId: activeUnit.id,
-        isMinLine: steps.length === 0,
-      });
+      steps.push(
+        buildQuizCoverageStep(activeUnit, progByUnit.get(activeUnit.id), quizAttempts, {
+          pack,
+          qUnitMap,
+          isMinLine: steps.length === 0,
+        })
+      );
     } else {
       activeUnit = startedUnpassed[0] || nextUntouchedUnit;
       if (activeUnit) {
-        steps.push({
-          id: `visual-${activeUnit.id}`,
-          kind: activeUnit.visualSlug ? 'visual' : 'guide',
-          label: activeUnit.visualSlug
-            ? `『${activeUnit.title}』を動きで見る`
-            : `『${activeUnit.title}』を読む`,
-          minutes: activeUnit.visualSlug ? 3 : 5,
-          unitId: activeUnit.id,
-          isMinLine: steps.length === 0,
-        });
-        steps.push({
-          id: `quiz-${activeUnit.id}`,
-          kind: 'quiz',
-          label: `『${activeUnit.title}』を5問解く`,
-          minutes: 5,
-          unitId: activeUnit.id,
-          isMinLine: false,
-        });
+        if (isNoQuizUnit(activeUnit, { pack, qUnitMap })) {
+          // Generic no_quiz exception: read-only step, never auto-passed
+          steps.push({
+            id: `guide-${activeUnit.id}`,
+            kind: 'guide',
+            label: `『${activeUnit.title}』を読む`,
+            minutes: 5,
+            unitId: activeUnit.id,
+            isMinLine: steps.length === 0,
+            noQuiz: true,
+            note: '問題がないため、通過の判定には数えません',
+          });
+        } else {
+          steps.push({
+            id: `visual-${activeUnit.id}`,
+            kind: activeUnit.visualSlug ? 'visual' : 'guide',
+            label: activeUnit.visualSlug
+              ? `『${activeUnit.title}』を動きで見る`
+              : `『${activeUnit.title}』を読む`,
+            minutes: activeUnit.visualSlug ? 3 : 5,
+            unitId: activeUnit.id,
+            isMinLine: steps.length === 0,
+          });
+          steps.push(
+            buildQuizCoverageStep(activeUnit, progByUnit.get(activeUnit.id), quizAttempts, {
+              pack,
+              qUnitMap,
+              isMinLine: false,
+            })
+          );
+        }
       }
     }
   }
 
-  const trimmedSteps = steps.slice(0, 3);
-  const totalMinutes = trimmedSteps.reduce((sum, s) => sum + (s.minutes || 5), 0);
+  const freshSteps = steps.slice(0, 3);
+
+  // P1-3: Lock plan per day in dayLog.oneMovePlan; regenerate only when phase / examDate / packId changes
+  const todayDayLog =
+    dayLog || (dayLogs || []).find((d) => d && !d.deletedAt && d.id === todayKey) || null;
+  const savedPlan = todayDayLog?.oneMovePlan || null;
+  const reusePlan = shouldReuseOneMovePlan(savedPlan, {
+    phase: phaseInfo.phase,
+    examDate: settings?.examDate || null,
+    packId: pack?.packId || null,
+  });
+
+  const baseSteps = reusePlan ? savedPlan.steps.slice(0, 3) : freshSteps;
+  const planToPersist =
+    !reusePlan && freshSteps.length > 0
+      ? {
+          phase: phaseInfo.phase,
+          examDate: settings?.examDate || null,
+          packId: pack?.packId || null,
+          steps: freshSteps,
+          createdAt: nowIso || formatLocalISO(new Date()),
+        }
+      : null;
+
+  const completion = evaluateOneMovePlanCompletion(baseSteps, {
+    todayKey,
+    dayStartHour,
+    sessions,
+    quizAttempts,
+    mockResults,
+    unitProgress,
+    dayLog: todayDayLog,
+    pack,
+    qUnitMap,
+  });
+
+  const evaluatedSteps = completion.steps;
+  const totalMinutes = evaluatedSteps.reduce((sum, s) => sum + (s.minutes || 5), 0);
+
+  // Swarm #3: In final phase, keep normal unit learning accessible when unpassed units remain
+  const unpassedCount = Math.max(0, phaseInfo.totalUnits - phaseInfo.passedCount);
+  const finalUnpassedNotice =
+    phaseInfo.phase === 'final' && unpassedCount > 0
+      ? {
+          unpassedCount,
+          nextUnitId: nextUnpassedUnit?.id || null,
+          nextUnitTitle: nextUnpassedUnit?.title || null,
+          message:
+            unpassedCount >= 5
+              ? `未通過の単元が${unpassedCount}単元あります。模試と並行して通常の単元学習も進められます`
+              : `未通過の単元があと${unpassedCount}単元あります`,
+        }
+      : null;
 
   // Build concrete preview for tomorrow
   const nextAfterActive = activeUnit
@@ -578,10 +1209,16 @@ export function computeTodayOneMove({
     backlogBlocked: startedUnpassed.length >= UNPASSED_BACKLOG_LIMIT,
     activeUnit,
     mockSchedule,
-    steps: trimmedSteps,
-    primaryStep: trimmedSteps[0] || null,
+    steps: evaluatedSteps,
+    primaryStep: completion.nextIncompleteStep,
+    completedStepCount: completion.completedCount,
+    dailyDone: completion.dailyDone,
+    firstStepDone: completion.firstStepDone,
+    planLocked: reusePlan,
+    planToPersist,
+    finalUnpassedNotice,
     totalMinutes,
-    minLineHint: 'ここまでやれば「今日はつづいた」',
+    minLineHint: 'ここまでやれば今日はつづいた',
     tomorrowPreview,
     replanSuggestion,
   };
@@ -598,9 +1235,12 @@ export function computePaceForecast({
   examDate = null,
   todayKey,
   deferredUnitIds = [],
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
 } = {}) {
   const deferredSet = new Set(deferredUnitIds || []);
-  const orderedUnits = getOrderedPackUnits(pack, deferredSet);
+  const orderedUnits = getOrderedPackUnits(pack, deferredSet).filter(
+    (u) => !isNoQuizUnit(u, { pack, qUnitMap })
+  );
   const progByUnit = buildProgressMap(unitProgress, pack?.packId);
   const remainingUnits = orderedUnits.filter((u) => !isUnitPassed(progByUnit.get(u.id)));
 

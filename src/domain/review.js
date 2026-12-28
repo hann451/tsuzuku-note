@@ -4,85 +4,84 @@ import { computeQuizStatsByUnit } from './quiz.js';
 export const REVIEW_INTERVALS = [1, 3, 7, 14, 30];
 
 /**
- * Apply an exam unit comprehension rating (1: あやしい, 2: ふつう, 3: できた) or null.
- * Design 5-3:
- * - Intervals: [1, 3, 7, 14, 30]
- * - rating 1 -> stage = 0 (+1d), status = 'reviewing'
- * - rating 2 -> stage unchanged (+intervals[stage]), status = 'reviewing'
- * - rating 3 -> if stage >= 4 then status = 'mastered' (dueOn = null), else stage + 1 (+intervals[stage+1]), status = 'reviewing'
+ * Apply an exam unit self-evaluation rating (1: むずかしい/あやしい, 2: ふつう, 3: できた) or null
+ * to the review schedule ONLY (P0-1).
+ * - Never returns or modifies `status` or `passed`.
+ * - For unpassed units (passed !== true or revisit === true): returns `review` unchanged.
+ * - For passed units:
+ *   - rating 1 -> stage 0 (+1d), source: 'self'
+ *   - rating 2 -> keep current stage (+intervals[stage]), source: 'self'
+ *   - rating 3 -> advance stage by 1, capped at REVIEW_INTERVALS.length - 2 (never 'mastered'), source: 'self'
  */
-export function applyReviewRating(currentProgress, rating, todayKey, { markCompleted = false } = {}) {
-  const prevStatus = currentProgress?.status || 'untouched';
-  const prevReview = currentProgress?.review || null;
-  const currentStage = typeof prevReview?.stage === 'number' ? prevReview.stage : 0;
+export function applySelfRatingToSchedule(currentProgress, rating, todayKey) {
+  const prev = currentProgress || null;
+  const prevReview = prev?.review || null;
+  const prevSelfRating = prev?.lastSelfRating ?? null;
 
-  if (rating == null) {
-    let nextStatus = prevStatus;
-    if (markCompleted) {
-      nextStatus = prevStatus === 'mastered' ? 'mastered' : 'reviewing';
-    } else if (prevStatus === 'untouched') {
-      nextStatus = 'learning';
-    }
-    const nextReview =
-      prevReview ||
-      (markCompleted
-        ? { stage: 0, dueOn: addDays(todayKey, REVIEW_INTERVALS[0]), lastRating: null }
-        : null);
+  if (rating == null || (typeof rating === 'string' && rating.trim() === '')) {
     return {
-      status: nextStatus,
-      review: nextReview,
+      review: prevReview,
+      lastSelfRating: prevSelfRating,
     };
   }
 
   const numericRating =
     typeof rating === 'string' && rating.trim() !== '' ? Number(rating) : rating;
 
+  if (numericRating !== 1 && numericRating !== 2 && numericRating !== 3) {
+    throw new Error(`Invalid review rating: ${rating}`);
+  }
+
+  const isPassed = Boolean(prev && !prev.deletedAt && prev.passed === true && !prev.revisit);
+  if (!isPassed) {
+    return {
+      review: prevReview,
+      lastSelfRating: numericRating,
+    };
+  }
+
+  const currentStage = typeof prevReview?.stage === 'number' ? prevReview.stage : 0;
+  const maxSelfStage = REVIEW_INTERVALS.length - 2;
+
   if (numericRating === 1) {
     return {
-      status: 'reviewing',
       review: {
+        ...(prevReview || {}),
         stage: 0,
         dueOn: addDays(todayKey, REVIEW_INTERVALS[0]),
         lastRating: 1,
+        source: 'self',
       },
+      lastSelfRating: 1,
     };
   }
 
   if (numericRating === 2) {
     const clampedStage = Math.max(0, Math.min(REVIEW_INTERVALS.length - 1, currentStage));
     return {
-      status: 'reviewing',
       review: {
+        ...(prevReview || {}),
         stage: clampedStage,
         dueOn: addDays(todayKey, REVIEW_INTERVALS[clampedStage]),
         lastRating: 2,
+        source: 'self',
       },
+      lastSelfRating: 2,
     };
   }
 
-  if (numericRating === 3) {
-    if (currentStage >= REVIEW_INTERVALS.length - 1) {
-      return {
-        status: 'mastered',
-        review: {
-          stage: REVIEW_INTERVALS.length - 1,
-          dueOn: null,
-          lastRating: 3,
-        },
-      };
-    }
-    const nextStage = currentStage + 1;
-    return {
-      status: 'reviewing',
-      review: {
-        stage: nextStage,
-        dueOn: addDays(todayKey, REVIEW_INTERVALS[nextStage]),
-        lastRating: 3,
-      },
-    };
-  }
-
-  throw new Error(`Invalid review rating: ${rating}`);
+  // numericRating === 3: advance by 1, capped at REVIEW_INTERVALS.length - 2 (self rating never masters)
+  const nextStage = Math.max(0, Math.min(maxSelfStage, Math.max(0, currentStage) + 1));
+  return {
+    review: {
+      ...(prevReview || {}),
+      stage: nextStage,
+      dueOn: addDays(todayKey, REVIEW_INTERVALS[nextStage]),
+      lastRating: 3,
+      source: 'self',
+    },
+    lastSelfRating: 3,
+  };
 }
 
 /**

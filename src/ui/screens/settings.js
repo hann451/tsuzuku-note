@@ -24,10 +24,10 @@ import {
 } from '../../domain/streak.js';
 import {
   getPackUnitIdSet,
-  importQuizTransferCode,
   QUIZ_CODE_PREFIX,
   sanitizePrivateLinksMap,
 } from '../../domain/quiz.js';
+import { importQuizTransferCodeAndBridge } from '../../domain/quizBridge.js';
 import { t } from '../../i18n/ja.js';
 import { isDevMode } from '../../router.js';
 import { createIcon } from '../icon.js';
@@ -566,7 +566,7 @@ export function renderSettingsScreen(
 
       async function executeImport(mode, closeSheetFn) {
         try {
-          const report = await importBackupText(store, rawText, mode);
+          const report = await importBackupText(store, rawText, mode, { pack });
           let added = 0;
           let updated = 0;
           for (const stats of Object.values(report.collections || {})) {
@@ -764,7 +764,9 @@ export function renderSettingsScreen(
             }
             if (kind === 'quiz') {
               try {
-                const res = await importQuizTransferCode(store, pack, raw);
+                const res = await importQuizTransferCodeAndBridge(store, pack, raw, {
+                  dayStartHour: settings?.dayStartHour ?? 4,
+                });
                 close('quiz-imported');
                 showToast(
                   t('quiz.toastImported', {
@@ -814,6 +816,45 @@ export function renderSettingsScreen(
 
       warnBar.append(warnText, warnExportBtn);
       card.appendChild(warnBar);
+    }
+
+    // P1-5 A + Swarm #4: One-time iOS Home Screen re-add & data-separation migration notice
+    if (!meta?.iosPwaReaddNoticeDismissed) {
+      const pwaNotice = document.createElement('div');
+      pwaNotice.className = 'settings-ios-pwa-notice';
+      pwaNotice.setAttribute('role', 'status');
+
+      const nTitle = document.createElement('p');
+      nTitle.className = 'settings-ios-pwa-title';
+      nTitle.textContent = 'iOSでホーム画面から使っている方へ（案内）';
+
+      const nBody = document.createElement('p');
+      nBody.className = 't-footnote';
+      nBody.textContent =
+        'クイズ結果の自動連携を有効にするには、一度ホーム画面のアイコンを削除し、Safariからホーム画面に追加し直す必要があります。' +
+        'なお、Safariとホーム画面アプリは保存場所が分かれるため、進捗がある場合は追加し直す前に「書き出す」でバックアップを保存（またはコピー）し、追加し直したアプリの設定＞「読み込む」で貼り付けて引き継いでください（クイズ履歴はTQR1:コードでも移行できます）。';
+
+      const nActions = document.createElement('div');
+      nActions.className = 'settings-ios-pwa-actions';
+
+      const nExportBtn = document.createElement('button');
+      nExportBtn.type = 'button';
+      nExportBtn.className = 'btn btn-secondary btn-sm pressable';
+      nExportBtn.textContent = '先に書き出す';
+      nExportBtn.addEventListener('click', handleExportClick);
+
+      const nCloseBtn = document.createElement('button');
+      nCloseBtn.type = 'button';
+      nCloseBtn.className = 'text-link-btn pressable';
+      nCloseBtn.textContent = '確認した（閉じる）';
+      nCloseBtn.addEventListener('click', async () => {
+        await store.putMeta({ iosPwaReaddNoticeDismissed: true });
+        pwaNotice.remove();
+      });
+
+      nActions.append(nExportBtn, nCloseBtn);
+      pwaNotice.append(nTitle, nBody, nActions);
+      card.appendChild(pwaNotice);
     }
 
     // [書き出す] + compact "最終 M/D" directly underneath
@@ -1130,6 +1171,7 @@ export function renderSettingsScreen(
               const curLinks = store.snapshot().settings?.links || {};
               const packDefaultQuiz = sanitizeHttpsHref(pack?.defaultLinks?.quizBase);
               const packDefaultGuide = sanitizeHttpsHref(pack?.defaultLinks?.guideBase);
+              const packDefaultOfficial = sanitizeHttpsHref(pack?.officialResources?.publicExamUrl);
 
               const fields = [
                 {
@@ -1147,6 +1189,15 @@ export function renderSettingsScreen(
                   type: 'url',
                   ph: packDefaultGuide || t('settings.urlPlaceholder'),
                   hint: packDefaultGuide ? t('settings.linkDefaultValue', { url: packDefaultGuide }) : null,
+                },
+                {
+                  key: 'officialExamUrl',
+                  id: 'set-link-official-exam',
+                  label: t('settings.officialExamUrl'),
+                  type: 'url',
+                  httpsOnly: true,
+                  ph: packDefaultOfficial || t('settings.urlPlaceholder'),
+                  hint: packDefaultOfficial ? t('settings.linkDefaultValue', { url: packDefaultOfficial }) : null,
                 },
                 {
                   key: 'obsidianVault',
@@ -1174,7 +1225,7 @@ export function renderSettingsScreen(
                       await patchNestedSetting('links', { [f.key]: null }, { refresh: false, toast: true });
                       return;
                     }
-                    const safeUrl = sanitizeAllowedHref(raw);
+                    const safeUrl = f.httpsOnly ? sanitizeHttpsHref(raw) : sanitizeAllowedHref(raw);
                     if (!safeUrl) {
                       showToast(t('settings.toastInvalidUrl'));
                       return;
@@ -1544,7 +1595,9 @@ export function renderSettingsScreen(
     persistSpan.textContent = persistText;
     card.appendChild(
       createSettingRow(t('settings.storageDetails'), persistSpan, {
-        hint: !isStandaloneMode() ? t('today.homeScreenHint') : null,
+        hint: !isStandaloneMode()
+          ? `${t('today.homeScreenHint')}（進捗がある場合は先に「書き出す」でコピーし、ホーム画面追加後に「読み込む」で引き継いでください）`
+          : 'Safariとホーム画面アプリはデータが別保存です。移行時は「書き出す」→「読み込む」（またはTQR1:コード）を使ってください。',
       })
     );
 

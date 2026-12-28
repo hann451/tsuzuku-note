@@ -1,0 +1,869 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+import { formatLocalISO } from '../src/domain/daykey.js';
+import { computePassReadiness } from '../src/domain/estimate.js';
+import {
+  computeUnitCoverage,
+  evaluateUnitCoverage,
+  getUnitQuestionIds,
+  isNoQuizUnit,
+  isUnitPassed,
+  normalizeUnitPassStates,
+  PASS_RATIO,
+} from '../src/domain/mastery.js';
+import {
+  computePaceForecast,
+  computeStudyPhase,
+  computeTodayOneMove,
+} from '../src/domain/phase.js';
+import { FE_SITE_Q_UNIT_MAP, QUIZ_LOG_KEY } from '../src/domain/quiz.js';
+import {
+  applyQuizResultsToUnitProgress,
+  syncAndBridgeQuizResults,
+} from '../src/domain/quizBridge.js';
+import { applySelfRatingToSchedule, REVIEW_INTERVALS } from '../src/domain/review.js';
+import { saveSessionReflection } from '../src/domain/session.js';
+import { keyFor } from '../src/store/adapters/local.js';
+import { createMemoryStore } from './helpers/memory-storage.js';
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const samplePack = JSON.parse(
+  fs.readFileSync(path.join(rootDir, 'content/packs/fe-sample.json'), 'utf8')
+);
+
+const T0_START = new Date(2026, 11, 28, 10, 0, 0).getTime();
+const T0_END = new Date(2026, 11, 28, 10, 10, 0).getTime();
+
+// ---------------------------------------------------------------------------
+// PR-01..PR-06: Pass rule separation (quiz-only pass, self-rating schedule-only)
+// ---------------------------------------------------------------------------
+
+test('PR-01: rating 1 (あやしい) on untouched unit saves as learning, passed:false, passedCount=0', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+
+  await saveSessionReflection({
+    store,
+    activeSession: {
+      id: 's_pr01',
+      trackId: 'exam',
+      ref: { type: 'unit', id: 'fe-a-0101', packId: 'fe-sample', title: '基数変換と数値の表し方' },
+      startedAt: formatLocalISO(new Date(T0_START)),
+      startedAtMs: T0_START,
+      pausedMs: 0,
+    },
+    endedAtMs: T0_END,
+    dayStartHour: 4,
+    rating: 1,
+    markDone: true,
+    title: '基数変換と数値の表し方',
+  });
+
+  const up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
+  assert.equal(up.status, 'learning');
+  assert.equal(up.passed, false);
+  assert.equal(up.review, null);
+  assert.equal(up.lastSelfRating, 1);
+
+  const phase = computeStudyPhase({
+    examDate: '2027-03-01',
+    todayKey: '2026-12-28',
+    unitProgress: await store.list('unitProgress'),
+    pack: samplePack,
+  });
+  assert.equal(phase.passedCount, 0);
+});
+
+test('PR-02: saveSessionReflection preserves all unitProgress metadata across all rating (1/2/3/null) x markDone (true/false) combos', async () => {
+  const ratings = [1, 2, 3, null];
+  const markDones = [false, true];
+  let seq = 0;
+
+  for (const rating of ratings) {
+    for (const markDone of markDones) {
+      seq += 1;
+      const { store } = createMemoryStore();
+      await store.init();
+      const progressId = 'fe-sample:fe-a-0101';
+      const initial = {
+        id: progressId,
+        packId: 'fe-sample',
+        unitId: 'fe-a-0101',
+        status: 'reviewing',
+        passed: true,
+        passedAt: '2026-12-20',
+        masteredAt: '2026-12-25',
+        revisit: false,
+        failStreak: 1,
+        mandatoryNextDayReview: true,
+        passSource: 'quiz_coverage',
+        passCycle: { startedAt: '2026-12-19T09:00:00+09:00' },
+        coverage: { total: 5, answered: 5, correct: 4, ratio: 0.8 },
+        lastQuizOutcome: 'passed',
+        review: { stage: 1, dueOn: '2026-12-28', lastRating: 3, lastResult: 'pass', source: 'quiz' },
+        lastSelfRating: 2,
+        legacyReview: { stage: 0, dueOn: '2026-12-10' },
+        totalMin: 25,
+      };
+      await store.put('unitProgress', initial);
+
+      await saveSessionReflection({
+        store,
+        activeSession: {
+          id: `s_pr02_${seq}`,
+          trackId: 'exam',
+          ref: { type: 'unit', id: 'fe-a-0101', packId: 'fe-sample', title: '基数変換' },
+          startedAt: formatLocalISO(new Date(T0_START)),
+          startedAtMs: T0_START,
+          pausedMs: 0,
+        },
+        endedAtMs: T0_END,
+        dayStartHour: 4,
+        rating,
+        markDone,
+        title: '基数変換',
+      });
+
+      const after = await store.get('unitProgress', progressId);
+      assert.equal(after.passed, initial.passed);
+      assert.equal(after.passedAt, initial.passedAt);
+      assert.equal(after.revisit, initial.revisit);
+      assert.equal(after.failStreak, initial.failStreak);
+      assert.equal(after.mandatoryNextDayReview, initial.mandatoryNextDayReview);
+      assert.deepEqual(after.passCycle, initial.passCycle);
+      assert.deepEqual(after.coverage, initial.coverage);
+      assert.equal(after.masteredAt, initial.masteredAt);
+      assert.equal(after.lastQuizOutcome, initial.lastQuizOutcome);
+      assert.equal(after.passSource, initial.passSource);
+      assert.deepEqual(after.legacyReview, initial.legacyReview);
+      assert.equal(after.status, 'reviewing');
+      assert.equal(after.totalMin, 35);
+    }
+  }
+});
+
+test('PR-03: rating passed unit changes only review schedule; stage 3 + rating 3 never becomes mastered', () => {
+  const today = '2026-12-28';
+  const passedAtStage3 = {
+    id: 'fe-sample:fe-a-0101',
+    packId: 'fe-sample',
+    unitId: 'fe-a-0101',
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-10',
+    review: { stage: 3, dueOn: '2026-12-28', lastRating: 3, lastResult: 'correct', source: 'quiz' },
+  };
+  const res = applySelfRatingToSchedule(passedAtStage3, 3, today);
+  assert.equal('status' in res, false);
+  assert.equal(res.review.stage, REVIEW_INTERVALS.length - 2);
+  assert.equal(res.review.dueOn, '2027-01-11');
+  assert.equal(res.review.source, 'self');
+  assert.equal(res.lastSelfRating, 3);
+});
+
+test('PR-04: repeating visual + rating 1 across all 55 units keeps passedCount=0 and phase=initial', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+
+  for (let i = 0; i < samplePack.units.length; i += 1) {
+    const u = samplePack.units[i];
+    await saveSessionReflection({
+      store,
+      activeSession: {
+        id: `s_pr04_${i}`,
+        trackId: 'exam',
+        ref: { type: 'unit', id: u.id, packId: samplePack.packId, title: u.title },
+        startedAt: formatLocalISO(new Date(T0_START)),
+        startedAtMs: T0_START,
+        pausedMs: 0,
+      },
+      endedAtMs: T0_END,
+      dayStartHour: 4,
+      rating: 1,
+      markDone: true,
+      title: u.title,
+    });
+  }
+
+  const allProgress = await store.list('unitProgress');
+  assert.equal(allProgress.length, 55);
+  assert.ok(allProgress.every((up) => up.status === 'learning' && up.passed === false));
+
+  const phase = computeStudyPhase({
+    examDate: '2027-03-01',
+    todayKey: '2026-12-28',
+    unitProgress: allProgress,
+    pack: samplePack,
+  });
+  assert.equal(phase.passedCount, 0);
+  assert.equal(phase.phase, 'initial');
+});
+
+test('PR-05: manually changing unit status to mastered does NOT set passed or count toward passedCount', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+
+  const prev = {
+    id: 'fe-sample:fe-a-0101',
+    packId: 'fe-sample',
+    unitId: 'fe-a-0101',
+    status: 'learning',
+    passed: false,
+    failStreak: 1,
+    passCycle: { startedAt: '2026-12-27T10:00:00+09:00' },
+  };
+  await store.put('unitProgress', prev);
+
+  // Mirror map.js manual status override: spreads prev and preserves passed: Boolean(prev.passed)
+  await store.put('unitProgress', {
+    ...prev,
+    status: 'mastered',
+    passed: Boolean(prev.passed),
+    review: { stage: REVIEW_INTERVALS.length - 1, dueOn: null, lastRating: 3, source: 'self' },
+  });
+
+  const up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
+  assert.equal(up.status, 'mastered');
+  assert.equal(up.passed, false);
+  assert.equal(up.failStreak, 1);
+  assert.equal(isUnitPassed(up), false);
+
+  const phase = computeStudyPhase({
+    examDate: '2027-03-01',
+    todayKey: '2026-12-28',
+    unitProgress: await store.list('unitProgress'),
+    pack: samplePack,
+  });
+  assert.equal(phase.passedCount, 0);
+});
+
+test('PR-06: failed session save rolls back all extended unitProgress fields cleanly', async () => {
+  const { store, storage } = createMemoryStore();
+  await store.init();
+
+  const progressId = 'fe-sample:fe-a-0101';
+  const original = {
+    id: progressId,
+    packId: 'fe-sample',
+    unitId: 'fe-a-0101',
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-20',
+    masteredAt: null,
+    revisit: false,
+    failStreak: 0,
+    mandatoryNextDayReview: false,
+    passSource: 'quiz_coverage',
+    passCycle: { startedAt: '2026-12-19T09:00:00+09:00' },
+    coverage: { total: 5, answered: 5, correct: 5, ratio: 1 },
+    lastQuizOutcome: 'passed',
+    lastSelfRating: 2,
+    legacyReview: { stage: 1, dueOn: '2026-12-15' },
+    review: { stage: 1, dueOn: '2026-12-28', lastRating: 2, source: 'quiz' },
+    totalMin: 20,
+  };
+  await store.put('unitProgress', original);
+
+  const activeSession = {
+    id: 's_pr06',
+    trackId: 'exam',
+    ref: { type: 'unit', id: 'fe-a-0101', packId: 'fe-sample', title: '基数変換' },
+    startedAt: formatLocalISO(new Date(T0_START)),
+    startedAtMs: T0_START,
+    pausedMs: 0,
+  };
+  await store.setActiveSession(activeSession);
+  storage.failOn(keyFor('sessions'), { times: 1 });
+
+  await assert.rejects(
+    () =>
+      saveSessionReflection({
+        store,
+        activeSession,
+        endedAtMs: T0_END,
+        dayStartHour: 4,
+        rating: 3,
+        markDone: true,
+        title: '基数変換',
+      }),
+    /QuotaExceededError/
+  );
+
+  const rolled = await store.get('unitProgress', progressId);
+  assert.equal(rolled.totalMin, 20);
+  assert.equal(rolled.review.stage, 1);
+  assert.equal(rolled.passed, true);
+  assert.equal(rolled.passedAt, '2026-12-20');
+  assert.equal(rolled.passSource, 'quiz_coverage');
+  assert.deepEqual(rolled.passCycle, original.passCycle);
+  assert.deepEqual(rolled.coverage, original.coverage);
+  assert.equal(rolled.lastSelfRating, 2);
+  assert.deepEqual(rolled.legacyReview, original.legacyReview);
+});
+
+// ---------------------------------------------------------------------------
+// CV-01..CV-09: Cumulative coverage pass rule (all questions, >= ceil(0.8*n))
+// ---------------------------------------------------------------------------
+
+test('CV-01: 3-question unit passes across two days (2 correct day 1 + 1 correct day 2)', async () => {
+  const { store, storage } = createMemoryStore();
+  await store.init();
+  assert.equal(PASS_RATIO, 0.8);
+
+  // Day 1: 2 of 3 questions in fe-a-0102 (q6, q7)
+  const day1 = [
+    { id: 'cv01_1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-27T10:00:00+09:00' },
+    { id: 'cv01_2', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-27T10:01:00+09:00' },
+  ];
+  storage.setItem(QUIZ_LOG_KEY, JSON.stringify(day1));
+  const res1 = await syncAndBridgeQuizResults(store, samplePack, {
+    storage,
+    todayKey: '2026-12-27',
+  });
+  assert.equal(res1.updatedUnits[0].outcome, 'partial');
+  let up = await store.get('unitProgress', 'fe-sample:fe-a-0102');
+  assert.equal(up.status, 'learning');
+  assert.equal(up.passed, false);
+  assert.deepEqual(up.coverage, { total: 3, answered: 2, correct: 2, ratio: 2 / 3 });
+
+  // Day 2: remaining question q8 correct -> passes cumulatively
+  storage.setItem(
+    QUIZ_LOG_KEY,
+    JSON.stringify([
+      ...day1,
+      { id: 'cv01_3', q: 'fe-site:8', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:00:00+09:00' },
+    ])
+  );
+  const res2 = await syncAndBridgeQuizResults(store, samplePack, {
+    storage,
+    todayKey: '2026-12-28',
+  });
+  assert.equal(res2.updatedUnits[0].outcome, 'passed');
+  up = await store.get('unitProgress', 'fe-sample:fe-a-0102');
+  assert.equal(up.passed, true);
+  assert.equal(up.passSource, 'quiz_coverage');
+  assert.equal(up.status, 'reviewing');
+});
+
+test('CV-02: failing 3-question unit (2/3) resets passCycle so prior attempts do not count in new cycle', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+
+  const cycle1 = [
+    { id: 'cv02_1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'cv02_2', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'cv02_3', q: 'fe-site:8', u: 'fe-a-0102', ok: false, at: '2026-12-28T10:02:00+09:00' },
+  ];
+  for (const a of cycle1) await store.put('quizAttempts', a);
+
+  const r1 = await applyQuizResultsToUnitProgress(store, samplePack, cycle1, {
+    todayKey: '2026-12-28',
+    now: new Date('2026-12-28T10:03:00+09:00'),
+  });
+  assert.equal(r1.updatedUnits[0].outcome, 'retry_visual');
+  const up1 = await store.get('unitProgress', 'fe-sample:fe-a-0102');
+  assert.equal(up1.passed, false);
+  assert.equal(up1.failStreak, 1);
+  assert.ok(up1.passCycle.startedAt);
+
+  // New cycle: only solving q8 (1 question) must NOT reuse q6/q7 from failed cycle
+  const nextAtt = { id: 'cv02_4', q: 'fe-site:8', u: 'fe-a-0102', ok: true, at: '2026-12-28T11:00:00+09:00' };
+  await store.put('quizAttempts', nextAtt);
+  const r2 = await applyQuizResultsToUnitProgress(store, samplePack, [nextAtt], {
+    todayKey: '2026-12-28',
+    now: new Date('2026-12-28T11:01:00+09:00'),
+  });
+  assert.equal(r2.updatedUnits[0].outcome, 'partial');
+  const up2 = await store.get('unitProgress', 'fe-sample:fe-a-0102');
+  assert.equal(up2.passed, false);
+  assert.equal(up2.coverage.answered, 1);
+  assert.equal(up2.coverage.correct, 1);
+});
+
+test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pass), n=2 (1/2 fail, 2/2 pass)', () => {
+  const makeAttempts = (qNums, unitId, correctCount) =>
+    qNums.map((num, i) => ({
+      id: `b_${unitId}_${num}_${correctCount}`,
+      q: `fe-site:${num}`,
+      u: unitId,
+      ok: i < correctCount,
+      at: `2026-12-28T10:0${i}:00+09:00`,
+    }));
+
+  // n=5: fe-a-0101 (q1..5)
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0101',
+      quizAttempts: makeAttempts([1, 2, 3, 4, 5], 'fe-a-0101', 4),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'passed'
+  );
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0101',
+      quizAttempts: makeAttempts([1, 2, 3, 4, 5], 'fe-a-0101', 3),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'retry_visual'
+  );
+
+  // n=8: fe-a-0602 (8 questions: 33,34,35,36,37,39,40,41)
+  const q8 = getUnitQuestionIds('fe-a-0602', { pack: samplePack }).map((q) => Number(q.split(':')[1]));
+  assert.equal(q8.length, 8);
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0602',
+      quizAttempts: makeAttempts(q8, 'fe-a-0602', 6),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'retry_visual'
+  );
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0602',
+      quizAttempts: makeAttempts(q8, 'fe-a-0602', 7),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'passed'
+  );
+
+  // n=2: fe-a-0202 (q14, q15)
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0202',
+      quizAttempts: makeAttempts([14, 15], 'fe-a-0202', 1),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'retry_visual'
+  );
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0202',
+      quizAttempts: makeAttempts([14, 15], 'fe-a-0202', 2),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'passed'
+  );
+});
+
+test('CV-04: repeated attempts on same question count only once (first attempt in cycle)', () => {
+  const attempts = [
+    { id: 'r1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'r2', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'r3', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:02:00+09:00' },
+  ];
+  const cov = computeUnitCoverage('fe-a-0102', attempts, { pack: samplePack });
+  assert.equal(cov.total, 3);
+  assert.equal(cov.answered, 1);
+  assert.equal(cov.allAnswered, false);
+
+  // Wrong first, then correct later in the same cycle -> first attempt (wrong) is what counts
+  const gaming = [
+    { id: 'g1', q: 'fe-site:6', u: 'fe-a-0102', ok: false, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'g2', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'g3', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:02:00+09:00' },
+    { id: 'g4', q: 'fe-site:8', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:03:00+09:00' },
+  ];
+  const ev = evaluateUnitCoverage(null, {
+    unitId: 'fe-a-0102',
+    quizAttempts: gaming,
+    pack: samplePack,
+    todayKey: '2026-12-28',
+  });
+  assert.equal(ev.outcome, 'retry_visual');
+  assert.equal(ev.passed, false);
+});
+
+test('CV-05: free-solved attempts directly in fequiz_log_v1 (without note) combine toward coverage pass', async () => {
+  const { store, storage } = createMemoryStore();
+  await store.init();
+
+  storage.setItem(
+    QUIZ_LOG_KEY,
+    JSON.stringify([
+      { id: 'free1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T09:00:00+09:00' },
+      { id: 'free2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-28T09:05:00+09:00' },
+    ])
+  );
+  const res = await syncAndBridgeQuizResults(store, samplePack, {
+    storage,
+    todayKey: '2026-12-28',
+  });
+  assert.equal(res.added, 2);
+  const up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  assert.equal(up.passed, true);
+  assert.equal(up.passSource, 'quiz_coverage');
+});
+
+test('CV-06: 2 consecutive failures set revisit=true; passing later clears revisit', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+
+  // Fail 1 (fe-a-0202: q14, q15)
+  const f1 = [
+    { id: 'f1_1', q: 'fe-site:14', u: 'fe-a-0202', ok: false, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'f1_2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-28T10:01:00+09:00' },
+  ];
+  for (const a of f1) await store.put('quizAttempts', a);
+  await applyQuizResultsToUnitProgress(store, samplePack, f1, {
+    todayKey: '2026-12-28',
+    now: new Date('2026-12-28T10:02:00+09:00'),
+  });
+  let up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  assert.equal(up.failStreak, 1);
+  assert.equal(up.revisit, false);
+
+  // Fail 2 -> revisit=true
+  const f2 = [
+    { id: 'f2_1', q: 'fe-site:14', u: 'fe-a-0202', ok: false, at: '2026-12-28T11:00:00+09:00' },
+    { id: 'f2_2', q: 'fe-site:15', u: 'fe-a-0202', ok: false, at: '2026-12-28T11:01:00+09:00' },
+  ];
+  for (const a of f2) await store.put('quizAttempts', a);
+  await applyQuizResultsToUnitProgress(store, samplePack, f2, {
+    todayKey: '2026-12-28',
+    now: new Date('2026-12-28T11:02:00+09:00'),
+  });
+  up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  assert.equal(up.failStreak, 2);
+  assert.equal(up.revisit, true);
+  assert.equal(isUnitPassed(up), false);
+
+  // Pass on 3rd cycle -> revisit clears
+  const p3 = [
+    { id: 'p3_1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T12:00:00+09:00' },
+    { id: 'p3_2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-28T12:01:00+09:00' },
+  ];
+  for (const a of p3) await store.put('quizAttempts', a);
+  await applyQuizResultsToUnitProgress(store, samplePack, p3, {
+    todayKey: '2026-12-28',
+    now: new Date('2026-12-28T12:02:00+09:00'),
+  });
+  up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  assert.equal(up.passed, true);
+  assert.equal(up.revisit, false);
+  assert.equal(up.failStreak, 0);
+});
+
+test('CV-07: solving questions on already-passed unit uses review quiz logic, never re-runs coverage pass/fail', async () => {
+  const { store } = createMemoryStore();
+  await store.init();
+
+  await store.put('unitProgress', {
+    id: 'fe-sample:fe-a-0101',
+    packId: 'fe-sample',
+    unitId: 'fe-a-0101',
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-20',
+    revisit: false,
+    passSource: 'quiz_coverage',
+    review: { stage: 0, dueOn: '2026-12-28', lastRating: 3, source: 'quiz' },
+  });
+
+  const revAtt = [{ id: 'rev1', q: 'fe-site:1', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:00:00+09:00' }];
+  await store.put('quizAttempts', revAtt[0]);
+  const res = await applyQuizResultsToUnitProgress(store, samplePack, revAtt, {
+    todayKey: '2026-12-28',
+  });
+  assert.equal(res.updatedUnits[0].outcome, 'review_advanced');
+  const up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
+  assert.equal(up.passed, true);
+  assert.equal(up.review.stage, 1);
+  assert.equal(up.review.dueOn, '2026-12-31');
+});
+
+test('CV-08: undated legacy attempts count only in initial cycle (startedAt=null) and are ignored after cycle reset', () => {
+  const legacy = [
+    { id: 'leg1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: null },
+    { id: 'leg2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: null },
+  ];
+  const covFirst = computeUnitCoverage('fe-a-0202', legacy, {
+    pack: samplePack,
+    cycleStartedAt: null,
+  });
+  assert.equal(covFirst.answered, 2);
+  assert.equal(covFirst.correct, 2);
+
+  const covSecond = computeUnitCoverage('fe-a-0202', legacy, {
+    pack: samplePack,
+    cycleStartedAt: '2026-12-28T10:00:00+09:00',
+  });
+  assert.equal(covSecond.answered, 0);
+  assert.equal(covSecond.correct, 0);
+});
+
+test('CV-09: pack.unitOverrides re-routes question mapping and coverage to overridden unit', () => {
+  const customPack = {
+    ...samplePack,
+    unitOverrides: {
+      'fe-site:14': 'fe-a-0102',
+    },
+  };
+  const qIds0102 = getUnitQuestionIds('fe-a-0102', { pack: customPack });
+  assert.ok(qIds0102.includes('fe-site:14'));
+  assert.equal(qIds0102.length, 4); // 6, 7, 8, 14
+
+  const attempts = [
+    { id: 'ov1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'ov2', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'ov3', q: 'fe-site:8', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:02:00+09:00' },
+    // Stored under old unit fe-a-0202, re-resolved to fe-a-0102 via unitOverrides
+    { id: 'ov4', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T10:03:00+09:00' },
+  ];
+  const cov = computeUnitCoverage('fe-a-0102', attempts, { pack: customPack });
+  assert.equal(cov.total, 4);
+  assert.equal(cov.answered, 4);
+  assert.equal(cov.correct, 4);
+  assert.equal(cov.allAnswered, true);
+});
+
+// ---------------------------------------------------------------------------
+// ZQ-01..ZQ-03: Zero-question units, generic no_quiz exception, map parity
+// ---------------------------------------------------------------------------
+
+test('ZQ-01: every FE pack unit has >= 1 question and fe-a-0303 has exactly 5 questions (171-175)', () => {
+  for (const u of samplePack.units) {
+    const qIds = getUnitQuestionIds(u.id, { pack: samplePack });
+    assert.ok(qIds.length >= 1, `Unit ${u.id} (${u.title}) has 0 questions`);
+    assert.equal(isNoQuizUnit(u, { pack: samplePack }), false);
+  }
+  const q0303 = getUnitQuestionIds('fe-a-0303', { pack: samplePack });
+  assert.deepEqual(q0303, [
+    'fe-site:171',
+    'fe-site:172',
+    'fe-site:173',
+    'fe-site:174',
+    'fe-site:175',
+  ]);
+});
+
+test('ZQ-02: custom pack with 0-question or passRule:no_quiz unit excludes it from denominator, readiness #1, pace forecast, and emits guide-only step', () => {
+  const customPack = {
+    packId: 'custom-zq',
+    version: '1.0.0',
+    title: 'Custom Pack',
+    examName: 'Custom',
+    license: 'MIT',
+    author: 'tester',
+    subjects: [{ id: 'A', label: '科目A' }],
+    units: [
+      { id: 'fe-a-0202', subject: 'A', order: 1, title: '問題あり単元', examWeight: 0.5 },
+      { id: 'custom-zero', subject: 'A', order: 2, title: '問題なし単元', examWeight: 0.25 },
+      { id: 'fe-a-0102', subject: 'A', order: 3, title: '明示対象外単元', passRule: 'no_quiz', examWeight: 0.25 },
+    ],
+  };
+
+  assert.equal(isNoQuizUnit(customPack.units[0], { pack: customPack }), false);
+  assert.equal(isNoQuizUnit(customPack.units[1], { pack: customPack }), true);
+  assert.equal(isNoQuizUnit(customPack.units[2], { pack: customPack }), true);
+
+  // Only fe-a-0202 passed -> phase denominator is 1, passedCount=1 -> consolidate!
+  const passedOnlyQuiz = [
+    { id: 'custom-zq:fe-a-0202', packId: 'custom-zq', unitId: 'fe-a-0202', status: 'reviewing', passed: true },
+  ];
+  const phase = computeStudyPhase({
+    examDate: '2027-03-01',
+    todayKey: '2026-12-28',
+    unitProgress: passedOnlyQuiz,
+    pack: customPack,
+  });
+  assert.equal(phase.totalUnits, 1);
+  assert.equal(phase.passedCount, 1);
+  assert.equal(phase.allUnitsPassed, true);
+
+  // Readiness criterion 1 is met without passing zero-question units
+  const readiness = computePassReadiness({
+    pack: customPack,
+    unitProgress: passedOnlyQuiz,
+  });
+  assert.equal(readiness.items[0].met, true);
+
+  // Pace forecast excludes no_quiz units (remaining = 0)
+  const pace = computePaceForecast({
+    pack: customPack,
+    unitProgress: passedOnlyQuiz,
+    todayKey: '2026-12-28',
+    examDate: '2027-03-01',
+  });
+  assert.equal(pace.remainingUnitCount, 0);
+
+  // Today step when next untouched unit is no_quiz: guide-only step, no quiz step
+  const noQuizFirstPack = {
+    ...customPack,
+    units: [
+      { id: 'custom-zero', subject: 'A', order: 1, title: '問題なし単元', examWeight: 0.5 },
+      { id: 'fe-a-0202', subject: 'A', order: 2, title: '問題あり単元', examWeight: 0.5 },
+    ],
+  };
+  const oneMove = computeTodayOneMove({
+    pack: noQuizFirstPack,
+    unitProgress: [],
+    settings: { examDate: '2027-03-01' },
+    todayKey: '2026-12-28',
+  });
+  assert.equal(oneMove.steps.length, 1);
+  assert.equal(oneMove.steps[0].kind, 'guide');
+  assert.equal(oneMove.steps[0].unitId, 'custom-zero');
+});
+
+test('ZQ-03: FE_SITE_Q_UNIT_MAP matches ../fe-exam-site/q-unit-map.js identically', (t) => {
+  const siteMapPath = path.resolve(rootDir, '../fe-exam-site/q-unit-map.js');
+  if (!fs.existsSync(siteMapPath)) {
+    t.skip('sibling fe-exam-site repo not present');
+    return;
+  }
+  const ctx = {};
+  vm.runInNewContext(
+    `${fs.readFileSync(siteMapPath, 'utf8')}\nthis.__Q_UNIT_MAP__ = Q_UNIT_MAP;`,
+    ctx
+  );
+  assert.deepEqual(FE_SITE_Q_UNIT_MAP, { ...ctx.__Q_UNIT_MAP__ });
+});
+
+// ---------------------------------------------------------------------------
+// MG-02..MG-04: normalizeUnitPassStates purity, idempotency, borderline, promotion
+// ---------------------------------------------------------------------------
+
+test('MG-02: normalizeUnitPassStates reverts self-eval-only passes to learning & archives legacyReview; 2nd run returns []', () => {
+  const input = [
+    {
+      id: 'fe-sample:fe-a-0101',
+      packId: 'fe-sample',
+      unitId: 'fe-a-0101',
+      status: 'reviewing',
+      review: { stage: 2, dueOn: '2026-12-30', lastRating: 3 },
+      totalMin: 15,
+    },
+    {
+      id: 'fe-sample:fe-a-0102',
+      packId: 'fe-sample',
+      unitId: 'fe-a-0102',
+      status: 'mastered',
+      masteredAt: '2026-12-20',
+      review: { stage: 4, dueOn: null, lastRating: 3 },
+      totalMin: 30,
+    },
+  ];
+
+  const changed1 = normalizeUnitPassStates({
+    unitProgress: input,
+    quizAttempts: [],
+    pack: samplePack,
+    todayKey: '2026-12-28',
+    nowIso: '2026-12-28T12:00:00+09:00',
+  });
+  assert.equal(changed1.length, 2);
+  for (const rec of changed1) {
+    assert.equal(rec.status, 'learning');
+    assert.equal(rec.passed, false);
+    assert.equal(rec.review, null);
+    assert.equal(rec.masteredAt, null);
+    assert.ok(rec.legacyReview);
+  }
+
+  // Idempotent on 2nd run
+  const changed2 = normalizeUnitPassStates({
+    unitProgress: changed1,
+    quizAttempts: [],
+    pack: samplePack,
+    todayKey: '2026-12-28',
+    nowIso: '2026-12-28T12:05:00+09:00',
+  });
+  assert.deepEqual(changed2, []);
+});
+
+test('MG-03: normalizeUnitPassStates revokes borderline passes and keeps legitimate quiz passes as legacy_batch', () => {
+  const input = [
+    {
+      id: 'fe-sample:fe-a-0101',
+      packId: 'fe-sample',
+      unitId: 'fe-a-0101',
+      status: 'reviewing',
+      passed: true,
+      passedAt: '2026-12-20',
+      lastQuizOutcome: 'borderline',
+      mandatoryNextDayReview: true,
+      review: { stage: 0, dueOn: '2026-12-21', lastResult: 'borderline' },
+    },
+    {
+      id: 'fe-sample:fe-a-0102',
+      packId: 'fe-sample',
+      unitId: 'fe-a-0102',
+      status: 'reviewing',
+      passed: true,
+      passedAt: '2026-12-20',
+      lastQuizOutcome: 'passed',
+      review: { stage: 1, dueOn: '2026-12-24', lastResult: 'pass' },
+    },
+  ];
+
+  const changed = normalizeUnitPassStates({
+    unitProgress: input,
+    quizAttempts: [],
+    pack: samplePack,
+    todayKey: '2026-12-28',
+    nowIso: '2026-12-28T12:00:00+09:00',
+  });
+
+  const borderlineAfter = changed.find((r) => r.unitId === 'fe-a-0101');
+  const legitAfter = changed.find((r) => r.unitId === 'fe-a-0102');
+
+  assert.equal(borderlineAfter.passed, false);
+  assert.equal(borderlineAfter.status, 'learning');
+  assert.equal(borderlineAfter.review, null);
+
+  assert.equal(legitAfter.passed, true);
+  assert.equal(legitAfter.passSource, 'legacy_batch');
+  assert.equal(legitAfter.status, 'reviewing');
+
+  // 2nd run returns []
+  const changed2 = normalizeUnitPassStates({
+    unitProgress: changed,
+    quizAttempts: [],
+    pack: samplePack,
+    todayKey: '2026-12-28',
+    nowIso: '2026-12-28T12:05:00+09:00',
+  });
+  assert.deepEqual(changed2, []);
+});
+
+test('MG-04: normalizeUnitPassStates promotes unpassed units that satisfy P0-2 coverage from existing quizAttempts', () => {
+  const attempts = [
+    { id: 'm1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-27T10:00:00+09:00' },
+    { id: 'm2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-27T10:01:00+09:00' },
+  ];
+
+  const changed = normalizeUnitPassStates({
+    unitProgress: [],
+    quizAttempts: attempts,
+    pack: samplePack,
+    todayKey: '2026-12-28',
+    nowIso: '2026-12-28T12:00:00+09:00',
+  });
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0].unitId, 'fe-a-0202');
+  assert.equal(changed[0].passed, true);
+  assert.equal(changed[0].passSource, 'quiz_coverage');
+  assert.equal(changed[0].status, 'reviewing');
+
+  // Idempotent on 2nd run
+  const changed2 = normalizeUnitPassStates({
+    unitProgress: changed,
+    quizAttempts: attempts,
+    pack: samplePack,
+    todayKey: '2026-12-28',
+    nowIso: '2026-12-28T12:05:00+09:00',
+  });
+  assert.deepEqual(changed2, []);
+});

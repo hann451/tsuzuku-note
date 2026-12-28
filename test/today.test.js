@@ -659,7 +659,6 @@ test('DK-07: todo doneAt at exact 04:00:00 belongs to new study day', () => {
 
 test(
   'DL-01: malformed dueOn values should not crash computeTodaySections',
-  { todo: '既知バグ: 形式外 dueOn で parseDayKey が例外を投げる（設計書§11）' },
   () => {
     const tasks = [
       { id: 't_bad1', trackId: 'assignment', title: 'スラッシュ', dueOn: '2026/12/27', status: 'open' },

@@ -104,6 +104,19 @@ export function validatePack(pack) {
       }
     }
   }
+  if (pack.officialResources != null) {
+    if (typeof pack.officialResources !== 'object' || Array.isArray(pack.officialResources)) {
+      throw new Error('Content pack officialResources must be an object');
+    }
+    const pubUrl = pack.officialResources.publicExamUrl;
+    if (pubUrl != null && pubUrl !== '') {
+      if (!sanitizeHttpsHref(pubUrl)) {
+        throw new Error(
+          'Content pack contains disallowed link scheme in officialResources.publicExamUrl'
+        );
+      }
+    }
+  }
   for (const unit of pack.units) {
     if (!unit || !Array.isArray(unit.links)) continue;
     for (const link of unit.links) {
@@ -195,6 +208,23 @@ export function resolveLinkHref(templateHref, linksSettings = {}, pack = null) {
   // Reject unresolved placeholders
   if (/\{[a-zA-Z0-9_]+\}/.test(href)) return null;
   return sanitizeAllowedHref(href);
+}
+
+/**
+ * Resolve the official exam resource URL (https: only) & label (P0-3).
+ * Priority: settings.links.officialExamUrl > pack.officialResources.publicExamUrl.
+ */
+export function resolveOfficialExamResource({ settings = {}, pack = null } = {}) {
+  const userUrl = sanitizeHttpsHref(settings?.links?.officialExamUrl);
+  const packUrl = sanitizeHttpsHref(pack?.officialResources?.publicExamUrl);
+  const label =
+    typeof pack?.officialResources?.label === 'string' && pack.officialResources.label.trim()
+      ? pack.officialResources.label.trim()
+      : 'IPA公開問題（サンプル問題セット）';
+  return {
+    url: userUrl || packUrl || null,
+    label,
+  };
 }
 
 /**

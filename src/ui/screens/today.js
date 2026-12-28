@@ -1,6 +1,7 @@
 import {
   resolveEffectiveLinks,
   resolveMapTabLabel,
+  resolveOfficialExamResource,
   resolveSessionLinks,
   resolveTrackLabel,
   sanitizeAllowedHref,
@@ -24,16 +25,25 @@ import { createId } from '../../domain/id.js';
 import { prepareExportPackage, runPreparedExport } from '../../domain/export.js';
 import {
   computeDailyScoreDelta,
+  validateMockResult,
 } from '../../domain/estimate.js';
 import {
   computeTodayOneMove,
+  persistTodayOneMovePlan,
+  shouldShowStandaloneMinLineRow,
+  syncMinLineFromPlan,
 } from '../../domain/phase.js';
 import {
   countQuizAttemptsOnDay,
   MIN_LINE_QUIZ_THRESHOLD,
   resolveVisualHrefForUnit,
 } from '../../domain/quiz.js';
-import { applyReviewRating } from '../../domain/review.js';
+import {
+  shouldShowQuizImportBanner,
+  tryImportQuizFromClipboardOrFallback,
+} from '../../domain/quizBridge.js';
+import { applySelfRatingToSchedule } from '../../domain/review.js';
+import { resolveStepAction } from './today-actions.js';
 import {
   countUnexportedSessions,
   UNEXPORTED_SESSION_WARN_THRESHOLD,
@@ -46,6 +56,7 @@ import {
   computeTodaySections,
   computeTodayTotals,
   deferCarryoverItemsToPlan,
+  mutateDayLog,
   pickMoreActionTarget,
   pickNextAction,
   pickTodaysQuestion,
@@ -59,6 +70,7 @@ import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape, createUnitStatusIcon } from '../icon.js';
 import { attachLongPress } from '../press.js';
 import { createChip, createChipGroup } from '../components/chip.js';
+import { openQuizImportSheet } from '../components/quiz-import.js';
 import { createRow } from '../components/row.js';
 import { createSegmented } from '../components/segmented.js';
 import { openAlertDialog, openSheet } from '../components/sheet.js';
@@ -1123,19 +1135,33 @@ export function renderTodayScreen(
       } else if (item.ref.type === 'unit' && item.unit) {
         const progressId = `${item.ref.packId}:${item.ref.id}`;
         const prevProgress = item.unitProgress ? { ...item.unitProgress } : null;
-        const nextReview = applyReviewRating(prevProgress, 2, todayKey, {
-          markCompleted: true,
-        });
+        const reviewed = applySelfRatingToSchedule(prevProgress, 2, todayKey);
+        const prevStatus = prevProgress?.status || 'untouched';
         await store.put('unitProgress', {
+          ...(prevProgress || {
+            passed: false,
+            passedAt: null,
+            masteredAt: null,
+            revisit: false,
+            failStreak: 0,
+            mandatoryNextDayReview: false,
+            lastQuizOutcome: null,
+            passSource: null,
+            passCycle: { startedAt: null },
+            coverage: null,
+            legacyReview: null,
+          }),
           id: progressId,
           packId: item.ref.packId,
           unitId: item.ref.id,
           ...(prevProgress?.demo === true ? { demo: true } : {}),
-          status: nextReview.status,
-          review: nextReview.review,
+          status: prevStatus === 'untouched' ? 'learning' : prevStatus,
+          review: reviewed.review,
+          lastSelfRating: reviewed.lastSelfRating,
           lastStudiedAt: nowIso,
           totalMin: prevProgress?.totalMin || 0,
           updatedAt: nowIso,
+          deletedAt: null,
         });
         completedEntry = {
           itemId: item.itemId,
@@ -1327,14 +1353,26 @@ export function renderTodayScreen(
         pack,
         unitProgress,
         quizAttempts,
+        mockResults: snap.mockResults || [],
         sessions,
         dayLogs,
+        dayLog,
         settings,
         todayKey,
         dayStartHour,
         deferredUnitIds,
       })
     : null;
+
+  // P1-3: Persist locked daily plan once per day (or when phase/examDate changes)
+  if (oneMove?.planToPersist) {
+    persistTodayOneMovePlan(store, todayKey, oneMove.planToPersist).catch(() => {});
+  }
+  // P1-4: Idempotently mark minLineDone when step 1 is finished
+  if (oneMove?.firstStepDone && !dayLog.minLineDone) {
+    syncMinLineFromPlan(store, { todayKey, oneMove }).catch(() => {});
+  }
+
   const dailyScoreDelta = pack
     ? computeDailyScoreDelta({ pack, quizAttempts, todayKey, dayStartHour })
     : { delta: 0, label: null };
@@ -1384,6 +1422,56 @@ export function renderTodayScreen(
   }
   subline.addEventListener('click', () => onNavigate('/record'));
   container.appendChild(subline);
+
+  // P1-5 B: Fallback quiz import banner when returning within 2 hours with 0 synced attempts
+  if (
+    pack &&
+    shouldShowQuizImportBanner({
+      meta,
+      quizAttempts,
+      nowMs: now.getTime(),
+    })
+  ) {
+    const qBanner = document.createElement('div');
+    qBanner.className = 'quiz-import-banner';
+    qBanner.setAttribute('role', 'status');
+
+    const qBtn = document.createElement('button');
+    qBtn.type = 'button';
+    qBtn.className = 'btn btn-secondary btn-sm pressable quiz-import-banner-btn';
+    qBtn.textContent = t('today.quizImportBannerBtn');
+    qBtn.addEventListener('click', async () => {
+      const res = await tryImportQuizFromClipboardOrFallback({
+        store,
+        pack,
+        dayStartHour,
+        todayKey,
+        onFallbackSheet: () => {
+          openQuizImportSheet({
+            store,
+            pack,
+            onImported: () => onRefresh(),
+          });
+        },
+      });
+      if (res.imported) {
+        showToast(t('quiz.toastImported', { added: res.added, skipped: res.skipped }));
+        onRefresh();
+      }
+    });
+
+    const qDismiss = document.createElement('button');
+    qDismiss.type = 'button';
+    qDismiss.className = 'home-screen-dismiss-btn pressable';
+    qDismiss.textContent = t('today.quizImportBannerDismiss');
+    qDismiss.addEventListener('click', async () => {
+      await store.putMeta({ lastQuizOpenedAt: null });
+      qBanner.remove();
+    });
+
+    qBanner.append(qBtn, qDismiss);
+    container.appendChild(qBanner);
+  }
 
   // One-time 3rd-day habit prompt ("いつやることが多いですか") — dismissible, never nagging
   if (
@@ -1436,12 +1524,14 @@ export function renderTodayScreen(
     const card = document.createElement('article');
     card.className = 'hero-next-card one-move-card';
 
-    // Top kicker: phase label + total minutes
+    // Top kicker: phase label + total minutes (or finished heading when all daily steps done)
     const headRow = document.createElement('div');
     headRow.className = 'one-move-head';
     const titleEl = document.createElement('h2');
     titleEl.className = 'hero-next-title one-move-title';
-    titleEl.textContent = `今日の1手（約${oneMove.totalMinutes}分）`;
+    titleEl.textContent = oneMove.dailyDone
+      ? t('today.oneMoveDoneTitle')
+      : `今日の1手（約${oneMove.totalMinutes}分）`;
     const phaseBadge = document.createElement('span');
     phaseBadge.className = 'badge badge--outline tabular';
     phaseBadge.textContent = oneMove.phase.label;
@@ -1449,7 +1539,7 @@ export function renderTodayScreen(
     card.appendChild(headRow);
 
     // Return-after-absence 1-line calm greeting (3+ days: no red, no backlog count)
-    if (oneMove.gap.message) {
+    if (!oneMove.dailyDone && oneMove.gap.message) {
       const gapLine = document.createElement('div');
       gapLine.className = 'one-move-gap-row';
       const gapText = document.createElement('span');
@@ -1491,6 +1581,10 @@ export function renderTodayScreen(
                   new Set([...deferredUnitIds, ...oneMove.replanSuggestion.map((u) => u.id)])
                 );
                 await store.putSettings({ deferredUnitIds: nextDeferred });
+                await mutateDayLog(store, todayKey, (log) => ({
+                  ...log,
+                  oneMovePlan: null,
+                }));
                 close('replanned');
                 showToast(`${oneMove.replanSuggestion.length}単元を後回しにしました`);
                 onRefresh();
@@ -1505,61 +1599,166 @@ export function renderTodayScreen(
       card.appendChild(gapLine);
     }
 
-    // Steps list (max 3 ~5min chunks)
-    const stepList = document.createElement('ol');
-    stepList.className = 'one-move-steps';
-    oneMove.steps.forEach((st, idx) => {
-      const li = document.createElement('li');
-      li.className = `one-move-step${idx === 0 ? ' is-first' : ''}`;
-      const mainLine = document.createElement('div');
-      mainLine.className = 'one-move-step-row';
-      const lbl = document.createElement('span');
-      lbl.className = 'one-move-step-label';
-      lbl.textContent = `${idx + 1}. ${st.label}`;
-      const min = document.createElement('span');
-      min.className = 'one-move-step-min tabular';
-      min.textContent = `${st.minutes}分`;
-      mainLine.append(lbl, min);
-      li.appendChild(mainLine);
-      if (idx === 0 && st.isMinLine) {
-        const hint = document.createElement('p');
-        hint.className = 'one-move-min-note';
-        hint.textContent = `↑ ${oneMove.minLineHint}`;
-        li.appendChild(hint);
-      }
-      stepList.appendChild(li);
-    });
-    card.appendChild(stepList);
-
-    // Single primary CTA button [▶ はじめる]
-    const startBtn = document.createElement('button');
-    startBtn.type = 'button';
-    startBtn.className = 'btn btn-primary btn-lg pressable hero-next-cta';
-    startBtn.textContent = activeSession ? '▶ 計測中の学習に戻る' : '▶ はじめる';
-    startBtn.addEventListener('click', () => {
-      if (activeSession) {
-        onNavigate('/session');
-        return;
-      }
-      const rect = card.getBoundingClientRect();
-      const first = oneMove.primaryStep;
-      const targetUnit =
-        (first?.unitId && pack.units.find((u) => u.id === first.unitId)) ||
-        oneMove.activeUnit ||
-        pack.units[0] ||
-        null;
-      onStartSession({
-        trackId: 'exam',
-        ref: targetUnit
-          ? { type: 'unit', id: targetUnit.id, packId: pack.packId, title: targetUnit.title }
-          : { type: 'minline', id: 'minline', title: first?.label || '今日の1手' },
-        prevPosition: null,
-        expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+    if (oneMove.dailyDone) {
+      // P1-3: Finished state — "今日はここまで。おつかれさまでした" + tomorrow preview + optional link
+      const doneSteps = document.createElement('ol');
+      doneSteps.className = 'one-move-steps one-move-steps--done';
+      oneMove.steps.forEach((st) => {
+        const li = document.createElement('li');
+        li.className = 'one-move-step is-done';
+        const mainLine = document.createElement('div');
+        mainLine.className = 'one-move-step-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'one-move-step-label';
+        lbl.textContent = `✓ ${st.label}`;
+        mainLine.appendChild(lbl);
+        li.appendChild(mainLine);
+        doneSteps.appendChild(li);
       });
-    });
-    card.appendChild(startBtn);
+      card.appendChild(doneSteps);
 
-    // Footer: Tomorrow preview + positive score delta (only when increased) + cumulative days
+      if (oneMove.tomorrowPreview) {
+        const tomEl = document.createElement('p');
+        tomEl.className = 'one-move-tomorrow';
+        tomEl.textContent = oneMove.tomorrowPreview;
+        card.appendChild(tomEl);
+      }
+
+      const moreLinkWrap = document.createElement('div');
+      moreLinkWrap.className = 'one-move-done-more';
+      const moreBtn = document.createElement('button');
+      moreBtn.type = 'button';
+      moreBtn.className = 'text-link-btn pressable';
+      moreBtn.textContent = t('today.oneMoveMoreLink');
+      moreBtn.addEventListener('click', () => onNavigate('/map'));
+      moreLinkWrap.appendChild(moreBtn);
+      card.appendChild(moreLinkWrap);
+    } else {
+      // Steps list (max 3 ~5min chunks)
+      const stepList = document.createElement('ol');
+      stepList.className = 'one-move-steps';
+      oneMove.steps.forEach((st, idx) => {
+        const li = document.createElement('li');
+        li.className = `one-move-step${idx === 0 ? ' is-first' : ''}${st.done ? ' is-done' : ''}`;
+        const mainLine = document.createElement('div');
+        mainLine.className = 'one-move-step-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'one-move-step-label';
+        lbl.textContent = st.done ? `✓ ${st.label}` : `${idx + 1}. ${st.label}`;
+        const min = document.createElement('span');
+        min.className = 'one-move-step-min tabular';
+        min.textContent = st.done ? '完了' : `${st.minutes}分`;
+        mainLine.append(lbl, min);
+        li.appendChild(mainLine);
+        if (idx === 0 && st.isMinLine) {
+          const hint = document.createElement('p');
+          hint.className = 'one-move-min-note';
+          hint.textContent = `↑ ${oneMove.minLineHint}`;
+          li.appendChild(hint);
+        }
+        stepList.appendChild(li);
+      });
+      card.appendChild(stepList);
+
+      // Single primary CTA button resolved via pure resolveStepAction (no pack.units[0] fallback)
+      const primaryAction = resolveStepAction(oneMove.primaryStep);
+      const startBtn = document.createElement('button');
+      startBtn.type = 'button';
+      startBtn.className = 'btn btn-primary btn-lg pressable hero-next-cta';
+      startBtn.textContent = activeSession ? '▶ 計測中の学習に戻る' : primaryAction.ctaLabel;
+      startBtn.disabled = !activeSession && Boolean(primaryAction.disabled);
+      startBtn.addEventListener('click', () => {
+        if (activeSession) {
+          onNavigate('/session');
+          return;
+        }
+        if (primaryAction.disabled || primaryAction.type === 'error') {
+          return;
+        }
+        if (primaryAction.type === 'navigate') {
+          onNavigate(primaryAction.path);
+          return;
+        }
+        if (primaryAction.type === 'open_mock_sheet') {
+          openMockResultSheet({
+            store,
+            pack,
+            settings,
+            todayKey,
+            mock: primaryAction.mock,
+            onSaved: onRefresh,
+          });
+          return;
+        }
+        const rect = card.getBoundingClientRect();
+        if (primaryAction.type === 'start_review') {
+          onStartSession({
+            trackId: 'exam',
+            ref: {
+              type: 'review',
+              id: 'review',
+              packId: pack.packId,
+              title: primaryAction.label,
+              unitIds: primaryAction.unitIds,
+              questionIds: primaryAction.questionIds,
+            },
+            prevPosition: null,
+            expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+          });
+          return;
+        }
+        const targetUnit = pack.units.find((u) => u && u.id === primaryAction.unitId) || null;
+        if (!targetUnit) return;
+        onStartSession({
+          trackId: 'exam',
+          ref: { type: 'unit', id: targetUnit.id, packId: pack.packId, title: targetUnit.title },
+          prevPosition: null,
+          expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+        });
+      });
+      card.appendChild(startBtn);
+    }
+
+    // Swarm #3: In final phase, keep normal unit learning accessible when unpassed units remain
+    if (oneMove.finalUnpassedNotice) {
+      const notice = oneMove.finalUnpassedNotice;
+      const noticeBox = document.createElement('div');
+      noticeBox.className = 'one-move-final-notice';
+      const noticeP = document.createElement('p');
+      noticeP.className = 't-footnote';
+      noticeP.textContent = notice.message;
+      noticeBox.appendChild(noticeP);
+
+      const linkRow = document.createElement('div');
+      linkRow.className = 'one-move-final-links';
+      if (notice.nextUnitId) {
+        const nextBtn = document.createElement('button');
+        nextBtn.type = 'button';
+        nextBtn.className = 'text-link-btn pressable';
+        nextBtn.textContent = `通常学習を進める（『${notice.nextUnitTitle}』）`;
+        nextBtn.addEventListener('click', () => {
+          const targetUnit = pack.units.find((u) => u && u.id === notice.nextUnitId) || null;
+          if (!targetUnit) return;
+          onStartSession({
+            trackId: 'exam',
+            ref: { type: 'unit', id: targetUnit.id, packId: pack.packId, title: targetUnit.title },
+            prevPosition: null,
+          });
+        });
+        linkRow.appendChild(nextBtn);
+      }
+      const mapBtn = document.createElement('button');
+      mapBtn.type = 'button';
+      mapBtn.className = 'text-link-btn pressable';
+      mapBtn.textContent = '単元一覧を見る ›';
+      mapBtn.addEventListener('click', () => onNavigate('/map'));
+      linkRow.appendChild(mapBtn);
+
+      noticeBox.appendChild(linkRow);
+      card.appendChild(noticeBox);
+    }
+
+    // Footer: Positive score delta (only when increased) + cumulative days + tomorrow preview
     const footParts = [];
     if (dailyScoreDelta.label) footParts.push(dailyScoreDelta.label);
     if (oneMove.continuity.totalStudyDays > 0) {
@@ -1571,7 +1770,7 @@ export function renderTodayScreen(
       statLine.textContent = footParts.join(' · ');
       card.appendChild(statLine);
     }
-    if (oneMove.tomorrowPreview) {
+    if (!oneMove.dailyDone && oneMove.tomorrowPreview) {
       const tomEl = document.createElement('p');
       tomEl.className = 'one-move-tomorrow';
       tomEl.textContent = oneMove.tomorrowPreview;
@@ -2339,86 +2538,89 @@ export function renderTodayScreen(
     container.appendChild(grid);
   }
 
-  // 3. P1-8: Minimal Line (1 compact row, no heading, no link chips, no 5-question box) + Light Mode toggle
+  // 3. P1-4: Minimal Line row is shown ONLY when no exam pack or lightMode is ON
+  // (when "今日の1手" card is active, step 1 IS the single minimal line)
   const bottomGroup = document.createElement('div');
   bottomGroup.className = 'today-bottom-group';
 
-  const minLabel =
-    settings?.minLine?.label ||
-    pack?.defaultMinLine?.label ||
-    t('defaults.minLineLabel');
-  const minMinutes =
-    settings?.minLine?.minutes ??
-    pack?.defaultMinLine?.minutes ??
-    t('defaults.minLineMinutes');
-  const minTitle = `最小ライン：${minLabel}（${t('today.minLineMeta', { minutes: minMinutes })}）`;
+  if (shouldShowStandaloneMinLineRow({ lightMode: dayLog.lightMode, oneMove })) {
+    const minLabel =
+      settings?.minLine?.label ||
+      pack?.defaultMinLine?.label ||
+      t('defaults.minLineLabel');
+    const minMinutes =
+      settings?.minLine?.minutes ??
+      pack?.defaultMinLine?.minutes ??
+      t('defaults.minLineMinutes');
+    const minTitle = `最小ライン：${minLabel}（${t('today.minLineMeta', { minutes: minMinutes })}）`;
 
-  const handleToggleMinLine = async ({ checkBtn } = {}) => {
-    const prevDone = Boolean(dayLog.minLineDone);
-    const nextDone = !prevDone;
-    const parentLi = checkBtn?.closest?.('li') || null;
-    if (checkBtn) {
-      checkBtn.classList.toggle('is-checked', nextDone);
-      checkBtn.setAttribute('aria-pressed', nextDone ? 'true' : 'false');
-      if (nextDone) checkBtn.classList.add('just-checked');
-    }
-    if (parentLi) {
-      parentLi.classList.toggle('is-checked', nextDone);
-    }
-    try {
-      await setDayLogMinLineDone(store, todayKey, nextDone);
-      const refreshTimer = setTimeout(() => {
-        onRefresh();
-      }, 240);
-      pendingRefreshTimers.push(refreshTimer);
-      showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
-        actionLabel: t('today.toastUndo'),
-        durationMs: 4000,
-        onAction: async () => {
-          clearTimeout(refreshTimer);
-          await setDayLogMinLineDone(store, todayKey, prevDone);
-          onRefresh();
-        },
-      });
-    } catch {
+    const handleToggleMinLine = async ({ checkBtn } = {}) => {
+      const prevDone = Boolean(dayLog.minLineDone);
+      const nextDone = !prevDone;
+      const parentLi = checkBtn?.closest?.('li') || null;
       if (checkBtn) {
-        checkBtn.classList.toggle('is-checked', prevDone);
-        checkBtn.classList.remove('just-checked');
-        checkBtn.setAttribute('aria-pressed', prevDone ? 'true' : 'false');
+        checkBtn.classList.toggle('is-checked', nextDone);
+        checkBtn.setAttribute('aria-pressed', nextDone ? 'true' : 'false');
+        if (nextDone) checkBtn.classList.add('just-checked');
       }
       if (parentLi) {
-        parentLi.classList.toggle('is-checked', prevDone);
+        parentLi.classList.toggle('is-checked', nextDone);
       }
-      showToast(t('common.storageFullError'));
+      try {
+        await setDayLogMinLineDone(store, todayKey, nextDone);
+        const refreshTimer = setTimeout(() => {
+          onRefresh();
+        }, 240);
+        pendingRefreshTimers.push(refreshTimer);
+        showToast(nextDone ? t('today.toastMinLineDone') : t('today.toastMinLineUndone'), {
+          actionLabel: t('today.toastUndo'),
+          durationMs: 4000,
+          onAction: async () => {
+            clearTimeout(refreshTimer);
+            await setDayLogMinLineDone(store, todayKey, prevDone);
+            onRefresh();
+          },
+        });
+      } catch {
+        if (checkBtn) {
+          checkBtn.classList.toggle('is-checked', prevDone);
+          checkBtn.classList.remove('just-checked');
+          checkBtn.setAttribute('aria-pressed', prevDone ? 'true' : 'false');
+        }
+        if (parentLi) {
+          parentLi.classList.toggle('is-checked', prevDone);
+        }
+        showToast(t('common.storageFullError'));
+      }
+    };
+
+    let minSubEl = null;
+    if (todayQuizCount > 0) {
+      minSubEl = document.createElement('span');
+      minSubEl.className = 'row-subtitle tabular';
+      minSubEl.textContent = t('today.quizMinLineSub', { count: todayQuizCount });
     }
-  };
 
-  let minSubEl = null;
-  if (todayQuizCount > 0) {
-    minSubEl = document.createElement('span');
-    minSubEl.className = 'row-subtitle tabular';
-    minSubEl.textContent = t('today.quizMinLineSub', { count: todayQuizCount });
+    const minUl = document.createElement('ul');
+    minUl.className = 'row-list today-minline-list';
+    minUl.appendChild(
+      createActionRow({
+        title: minTitle,
+        subtitleNode: minSubEl,
+        showCheck: true,
+        checked: Boolean(dayLog.minLineDone),
+        checkAriaLabel: t('today.minLineCheckAria'),
+        onCheck: handleToggleMinLine,
+        onPlay: () =>
+          onStartSession({
+            trackId: 'exam',
+            ref: { type: 'minline', id: 'minline', title: minLabel },
+            prevPosition: null,
+          }),
+      })
+    );
+    bottomGroup.appendChild(minUl);
   }
-
-  const minUl = document.createElement('ul');
-  minUl.className = 'row-list today-minline-list';
-  minUl.appendChild(
-    createActionRow({
-      title: minTitle,
-      subtitleNode: minSubEl,
-      showCheck: true,
-      checked: Boolean(dayLog.minLineDone),
-      checkAriaLabel: t('today.minLineCheckAria'),
-      onCheck: handleToggleMinLine,
-      onPlay: () =>
-        onStartSession({
-          trackId: 'exam',
-          ref: { type: 'minline', id: 'minline', title: minLabel },
-          prevPosition: null,
-        }),
-    })
-  );
-  bottomGroup.appendChild(minUl);
 
   // Light Mode toggle
   const lightWrap = document.createElement('div');
@@ -2583,4 +2785,211 @@ export function renderTodayScreen(
       if (activeTotalTimer) clearInterval(activeTotalTimer);
     },
   };
+}
+
+/**
+ * Open Official Mock Exam sheet (P0-3):
+ * - Opens IPA public exam resource (https: only)
+ * - Records chunked part score (A: 20q, B: 5q) or toggles to full round (A: 60q, B: 20q)
+ * - Persists validated record into store.mockResults
+ */
+export function openMockResultSheet({
+  store,
+  pack,
+  settings = {},
+  todayKey,
+  mock = {},
+  onSaved = null,
+}) {
+  const subject = mock.subject === 'B' ? 'B' : 'A';
+  const round = mock.round === 2 ? 2 : 1;
+  const partNum = Number(mock.part) || 1;
+  const totalParts = Number(mock.totalParts) || (subject === 'A' ? 3 : 4);
+  const partQuestions = Number(mock.questions) || (subject === 'A' ? 20 : 5);
+  const fullQuestions = subject === 'A' ? 60 : 20;
+  const officialRes = resolveOfficialExamResource({ settings, pack });
+
+  let isBulkMode = mock.part === 'all';
+
+  function currentTitle() {
+    if (isBulkMode) {
+      return `公開問題 科目${subject}（${fullQuestions}問まとめ）`;
+    }
+    return mock.title || `公開問題 科目${subject}（${partNum}/${totalParts}・${partQuestions}問）`;
+  }
+
+  openSheet({
+    title: currentTitle(),
+    content: ({ close }) => {
+      const form = document.createElement('form');
+      form.className = 'sheet-actions-col';
+      form.style.gap = '14px';
+      form.noValidate = true;
+
+      const desc = document.createElement('p');
+      desc.className = 't-subhead mock-sheet-desc';
+      form.appendChild(desc);
+
+      if (officialRes.url) {
+        const openBtn = document.createElement('a');
+        openBtn.className = 'btn btn-primary btn-lg pressable mock-sheet-open-btn';
+        openBtn.href = officialRes.url;
+        openBtn.target = '_blank';
+        openBtn.rel = 'noopener noreferrer';
+        openBtn.textContent = t('mock.openOfficialBtn');
+        form.appendChild(openBtn);
+
+        const resNote = document.createElement('p');
+        resNote.className = 't-footnote mock-sheet-source-note';
+        resNote.textContent = officialRes.label;
+        form.appendChild(resNote);
+      }
+
+      const fieldsRow = document.createElement('div');
+      fieldsRow.className = 'mock-sheet-fields';
+
+      const correctField = document.createElement('div');
+      correctField.className = 'field';
+      const correctLabel = document.createElement('label');
+      correctLabel.className = 'field-label';
+      correctLabel.htmlFor = 'mock-correct-input';
+      correctLabel.textContent = t('mock.correctLabel');
+      const correctInput = document.createElement('input');
+      correctInput.id = 'mock-correct-input';
+      correctInput.type = 'number';
+      correctInput.inputMode = 'numeric';
+      correctInput.min = '0';
+      correctInput.max = String(isBulkMode ? fullQuestions : partQuestions);
+      correctInput.className = 'text-input tabular';
+      correctInput.placeholder = '0';
+      correctField.append(correctLabel, correctInput);
+
+      const totalField = document.createElement('div');
+      totalField.className = 'field';
+      const totalLabel = document.createElement('label');
+      totalLabel.className = 'field-label';
+      totalLabel.htmlFor = 'mock-total-input';
+      totalLabel.textContent = t('mock.totalLabel');
+      const totalInput = document.createElement('input');
+      totalInput.id = 'mock-total-input';
+      totalInput.type = 'number';
+      totalInput.inputMode = 'numeric';
+      totalInput.min = '1';
+      totalInput.max = '100';
+      totalInput.className = 'text-input tabular';
+      totalInput.value = String(isBulkMode ? fullQuestions : partQuestions);
+      totalField.append(totalLabel, totalInput);
+
+      fieldsRow.append(correctField, totalField);
+      form.appendChild(fieldsRow);
+
+      const errEl = document.createElement('p');
+      errEl.className = 'field-error';
+      errEl.hidden = true;
+      form.appendChild(errEl);
+
+      const submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'btn btn-secondary btn-lg pressable';
+      submitBtn.textContent = t('mock.saveBtn');
+      form.appendChild(submitBtn);
+
+      const bulkBtn = document.createElement('button');
+      bulkBtn.type = 'button';
+      bulkBtn.className = 'text-link-btn pressable mock-sheet-bulk-link';
+      form.appendChild(bulkBtn);
+
+      function syncModeUI() {
+        const qCount = isBulkMode ? fullQuestions : partQuestions;
+        desc.textContent = t('mock.desc', { questions: qCount });
+        totalInput.value = String(qCount);
+        correctInput.max = String(qCount);
+        bulkBtn.textContent = isBulkMode
+          ? t('mock.partLink', { questions: partQuestions })
+          : subject === 'A'
+            ? t('mock.bulkLinkA')
+            : t('mock.bulkLinkB');
+        errEl.hidden = true;
+        const sheetHeading = form.closest('dialog')?.querySelector('.sheet-title');
+        if (sheetHeading) sheetHeading.textContent = currentTitle();
+      }
+      syncModeUI();
+
+      bulkBtn.addEventListener('click', () => {
+        isBulkMode = !isBulkMode;
+        syncModeUI();
+      });
+
+      let saving = false;
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (saving) return;
+        const rawCorrect = correctInput.value.trim();
+        const rawTotal = totalInput.value.trim();
+        if (rawCorrect === '') {
+          errEl.textContent = '正解数を入力してください';
+          errEl.hidden = false;
+          correctInput.focus();
+          return;
+        }
+        let validated;
+        try {
+          validated = validateMockResult({
+            subject,
+            round,
+            part: isBulkMode ? 'all' : partNum,
+            correct: Number(rawCorrect),
+            total: Number(rawTotal),
+            takenOn: todayKey,
+            source: 'ipa-public',
+          });
+        } catch (err) {
+          errEl.textContent = err?.message || t('common.unknownError');
+          errEl.hidden = false;
+          return;
+        }
+
+        saving = true;
+        submitBtn.disabled = true;
+        try {
+          const nowIso = formatLocalISO(new Date());
+          await store.put('mockResults', {
+            id: createId('mr'),
+            packId: pack?.packId || 'fe-sample',
+            ...validated,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            deletedAt: null,
+          });
+          const rate = Math.round((validated.correct / validated.total) * 100);
+          close('saved');
+          showToast(
+            validated.part === 'all'
+              ? t('mock.toastSavedAll', {
+                  subject: validated.subject,
+                  correct: validated.correct,
+                  total: validated.total,
+                  rate,
+                })
+              : t('mock.toastSaved', {
+                  subject: validated.subject,
+                  part: validated.part,
+                  totalParts,
+                  correct: validated.correct,
+                  total: validated.total,
+                  rate,
+                })
+          );
+          if (onSaved) onSaved();
+        } catch (err) {
+          console.error('Mock result save failed:', err);
+          saving = false;
+          submitBtn.disabled = false;
+          showToast(t('common.storageFullError'));
+        }
+      });
+
+      return form;
+    },
+  });
 }

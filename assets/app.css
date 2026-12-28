@@ -5088,6 +5088,87 @@ dialog.alert-dialog::backdrop {
   border-color: var(--line-strong);
 }
 
+.one-move-step.is-done {
+  opacity: 0.62;
+  background: var(--surface);
+}
+
+.one-move-step.is-done .one-move-step-label {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.one-move-done-more {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 2px;
+}
+
+.one-move-final-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.one-move-final-notice p {
+  margin: 0;
+}
+
+.one-move-final-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.quiz-import-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+}
+
+.quiz-import-banner-btn {
+  flex: 1;
+}
+
+.settings-ios-pwa-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.settings-ios-pwa-title {
+  margin: 0;
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.settings-ios-pwa-notice .t-footnote {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.settings-ios-pwa-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .one-move-step-row {
   display: flex;
   align-items: baseline;
@@ -5272,6 +5353,107 @@ dialog.alert-dialog::backdrop {
   .settings-advanced-details {
     margin-top: 0;
   }
+}
+
+/* P0-1 / P0-3: Pass rule notes, Mock sheet, and Exam Eve Keypoints */
+.reflect-pass-note,
+.manual-status-note {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.manual-status-note {
+  margin-top: var(--s-2);
+}
+
+.mock-sheet-desc {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.mock-sheet-open-btn {
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+}
+
+.mock-sheet-source-note {
+  margin: calc(var(--s-2) * -1) 0 0;
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.mock-sheet-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-3);
+}
+
+.mock-sheet-fields .field {
+  min-width: 0;
+}
+
+.mock-sheet-bulk-link {
+  align-self: center;
+  padding: var(--s-2) 0;
+}
+
+.keypoints-header {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin-bottom: var(--s-4);
+}
+
+.keypoints-desc {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.keypoints-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.keypoints-item {
+  padding: var(--s-3) var(--s-4);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.keypoints-item:last-child {
+  border-bottom: none;
+}
+
+.keypoints-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-2);
+  min-width: 0;
+}
+
+.keypoints-item-title {
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.keypoints-item-point {
+  margin: var(--s-1) 0 0;
+  font-size: var(--text-body);
+  color: var(--ink-2);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.keypoints-footer {
+  margin: var(--s-5) 0 var(--s-6);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,6 @@
 import { createId } from '../../domain/id.js';
 import { formatLocalISO } from '../../domain/daykey.js';
-import { CURRENT_SCHEMA_VERSION, COLLECTIONS } from '../migrate.js';
+import { CURRENT_SCHEMA_VERSION, COLLECTIONS, convertLegacyOfficialMocks, mergeRecords } from '../migrate.js';
 
 export const USER_ID = 'local';
 export const KEY_PREFIX = `sp:v1:${USER_ID}`;
@@ -113,10 +113,20 @@ export function createLocalAdapter({ storage = null, navigatorObj = null } = {})
       };
       writeJSON('meta', meta);
     } else if ((meta.schemaVersion ?? 1) < CURRENT_SCHEMA_VERSION) {
-      meta = {
+      if (Array.isArray(meta.officialMocks) && meta.officialMocks.length > 0) {
+        const existingMocks = readJSON('mockResults', []);
+        const converted = convertLegacyOfficialMocks(meta.officialMocks, formatLocalISO(new Date()));
+        const merged = mergeRecords(Array.isArray(existingMocks) ? existingMocks : [], converted).records;
+        writeJSON('mockResults', merged);
+      }
+      const nextMeta = {
         ...meta,
         schemaVersion: CURRENT_SCHEMA_VERSION,
       };
+      if ('officialMocks' in nextMeta) {
+        delete nextMeta.officialMocks;
+      }
+      meta = nextMeta;
       writeJSON('meta', meta);
     }
     return meta;

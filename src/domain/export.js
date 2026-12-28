@@ -1,4 +1,5 @@
 import { formatLocalISO, getDayKey } from './daykey.js';
+import { normalizeAndPersistUnitPassStates } from './quizBridge.js';
 import { t } from '../i18n/ja.js';
 import { CURRENT_SCHEMA_VERSION } from '../store/migrate.js';
 import { USER_ID } from '../store/adapters/local.js';
@@ -37,7 +38,8 @@ export function validateExportPayload(data) {
     Array.isArray(data.unitProgress) ||
     Array.isArray(data.dayLogs) ||
     Array.isArray(data.todos) ||
-    Array.isArray(data.quizAttempts);
+    Array.isArray(data.quizAttempts) ||
+    Array.isArray(data.mockResults);
   if (!hasAnyCollection) {
     throw new Error('バックアップ対象のデータが見つかりません');
   }
@@ -135,6 +137,7 @@ export function buildExportPayload(snap, exportedAt = formatLocalISO(new Date())
     dayLogs: Array.isArray(snap?.dayLogs) ? snap.dayLogs : [],
     todos: Array.isArray(snap?.todos) ? snap.todos : [],
     quizAttempts: Array.isArray(snap?.quizAttempts) ? snap.quizAttempts : [],
+    mockResults: Array.isArray(snap?.mockResults) ? snap.mockResults : [],
     settings: snap?.settings || {},
     ...(customPack ? { customPack } : {}),
   };
@@ -294,9 +297,18 @@ export function triggerExportDownload(store, preparedPkg = null) {
 
 /**
  * Parse a File / string and import into store using 'merge' or 'replace'.
+ * Automatically runs normalizeUnitPassStates after import (0-4).
  */
-export async function importBackupText(store, jsonText, mode = 'merge') {
+export async function importBackupText(store, jsonText, mode = 'merge', options = {}) {
   const parsed = JSON.parse(jsonText);
   validateExportPayload(parsed);
-  return store.importAll(parsed, mode);
+  const report = await store.importAll(parsed, mode);
+  const normPack = options.pack ?? store.getCustomPack() ?? null;
+  const settings = await store.getSettings();
+  const normalization = await normalizeAndPersistUnitPassStates(store, normPack, {
+    todayKey: options.todayKey || null,
+    dayStartHour: options.dayStartHour ?? settings?.dayStartHour ?? 4,
+    now: options.now || new Date(),
+  });
+  return { ...report, normalization };
 }

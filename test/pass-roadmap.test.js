@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatLocalISO } from '../src/domain/daykey.js';
 import {
   ALL_READY_COPY,
   computeDailyScoreDelta,
@@ -83,6 +84,7 @@ test('Pass 便1: syncAndBridgeQuizResults updates unitProgress when 5 questions 
   assert.equal(up.review.dueOn, '2026-12-29');
 
   // Cross-origin `#r=` hash payload (TQR1 and compact base64url)
+  // fe-a-0102 has 3 questions (6,7,8): 1st attempt per question is all correct -> passed under P0-2 coverage rule
   const hashAttempts = [
     { id: 'h1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T11:00:00+09:00' },
     { id: 'h2', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-28T11:01:00+09:00' },
@@ -102,13 +104,15 @@ test('Pass 便1: syncAndBridgeQuizResults updates unitProgress when 5 questions 
   assert.equal(res2.added, 5);
   const up2 = await store.get('unitProgress', 'fe-sample:fe-a-0102');
   assert.equal(up2.status, 'reviewing');
-  assert.equal(up2.mandatoryNextDayReview, true);
+  assert.equal(up2.passed, true);
+  assert.equal(up2.passSource, 'quiz_coverage');
+  assert.equal(up2.mandatoryNextDayReview, false);
 });
 
 // ---------------------------------------------------------------------------
-// 便2: mastery — 4/5, 3/5, 2 consecutive <=2/5, day-14 mastery, daily 3-item cap
+// 便2: mastery — >=80% pass, <80% fail (no borderline), 2x fail -> revisit, day-14 mastery, daily 3-item cap
 // ---------------------------------------------------------------------------
-test('Pass 便2: evaluateUnitQuizBatch handles 4/5 pass, 3/5 borderline, and 2x <=2/5 revisit', () => {
+test('Pass 便2: evaluateUnitQuizBatch handles 4/5 pass, 3/5 fail (no borderline), and 2x fail -> revisit', () => {
   const todayKey = '2026-12-28';
 
   // 4/5 -> passed
@@ -119,12 +123,13 @@ test('Pass 便2: evaluateUnitQuizBatch handles 4/5 pass, 3/5 borderline, and 2x 
   assert.equal(pass4.review.dueOn, '2026-12-29');
   assert.equal(pass4.mandatoryNextDayReview, false);
 
-  // 3/5 -> borderline pass + mandatory next-day review
-  const pass3 = evaluateUnitQuizBatch(null, { correct: 3, total: 5, todayKey });
-  assert.equal(pass3.outcome, 'borderline');
-  assert.equal(pass3.passed, true);
-  assert.equal(pass3.mandatoryNextDayReview, true);
-  assert.equal(pass3.review.dueOn, '2026-12-29');
+  // 3/5 (60% < 80%) -> fail (borderline removed under P0-2)
+  const fail3 = evaluateUnitQuizBatch(null, { correct: 3, total: 5, todayKey });
+  assert.equal(fail3.outcome, 'retry_visual');
+  assert.equal(fail3.passed, false);
+  assert.equal(fail3.status, 'learning');
+  assert.equal(fail3.returnToVisual, true);
+  assert.equal(fail3.failStreak, 1);
 
   // 1st <=2/5 -> retry visual & different questions
   const fail1 = evaluateUnitQuizBatch(null, { correct: 2, total: 5, todayKey });
@@ -134,7 +139,7 @@ test('Pass 便2: evaluateUnitQuizBatch handles 4/5 pass, 3/5 borderline, and 2x 
   assert.equal(fail1.failStreak, 1);
   assert.equal(fail1.revisit, false);
 
-  // 2nd consecutive <=2/5 -> revisit flag & advance past unit
+  // 2nd consecutive fail -> revisit flag & advance past unit
   const fail2 = evaluateUnitQuizBatch(fail1, { correct: 1, total: 5, todayKey });
   assert.equal(fail2.outcome, 'revisit');
   assert.equal(fail2.revisit, true);
@@ -262,6 +267,7 @@ test('Pass 便4: estimate starts ~250 with wide band, narrows with answers, Subj
   assert.equal(emptyB.statusText, 'データが足りません');
 
   // All Subject A units 8/8 correct -> high score, narrow margin, lower >= 600
+  const todayMiddayIso = formatLocalISO(new Date(2026, 11, 28, 12, 0, 0));
   const allCorrectA = [];
   samplePack.units
     .filter((u) => u.subject === 'A')
@@ -272,7 +278,7 @@ test('Pass 便4: estimate starts ~250 with wide band, narrows with answers, Subj
           q: `space:q_${ui}_${i}`,
           u: u.id,
           ok: true,
-          at: '2026-12-28T10:00:00+09:00',
+          at: todayMiddayIso,
         });
       }
     });

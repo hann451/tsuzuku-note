@@ -131,7 +131,7 @@ test('store: localStorage key format sp:v1:local:* + persist() + export/import m
   assert.equal(activeB[0].id, 't_keep');
 });
 
-test('migrateData and localAdapter: v1 payload upgrades to schemaVersion 2 with empty todos array', async () => {
+test('migrateData and localAdapter: v1 payload upgrades to schemaVersion 3 with empty todos and mockResults arrays', async () => {
   const v1Payload = {
     meta: { schemaVersion: 1, deviceId: 'd_old' },
     tasks: [{ id: 't_1', trackId: 'assignment', title: '既存課題', status: 'open' }],
@@ -142,8 +142,9 @@ test('migrateData and localAdapter: v1 payload upgrades to schemaVersion 2 with 
   };
   const migrated = migrateData(v1Payload);
   assert.equal(migrated.meta.schemaVersion, CURRENT_SCHEMA_VERSION);
-  assert.equal(CURRENT_SCHEMA_VERSION, 2);
+  assert.equal(CURRENT_SCHEMA_VERSION, 3);
   assert.deepEqual(migrated.todos, []);
+  assert.deepEqual(migrated.mockResults, []);
   // Existing slotQuota must remain intact
   assert.deepEqual(migrated.settings.slotQuota, { assignment: 2, exam: 2, research: 1 });
 
@@ -155,9 +156,11 @@ test('migrateData and localAdapter: v1 payload upgrades to schemaVersion 2 with 
   );
   const store = createStore(createLocalAdapter({ storage }));
   await store.init();
-  assert.equal((await store.getMeta()).schemaVersion, 2);
+  assert.equal((await store.getMeta()).schemaVersion, 3);
   assert.deepEqual(await store.list('todos'), []);
+  assert.deepEqual(await store.list('mockResults'), []);
   assert.ok(storage.map.has(keyFor('todos')));
+  assert.ok(storage.map.has(keyFor('mockResults')));
 });
 
 test('todos merge/replace and export/import: newer updatedAt wins and tombstones prevent resurrection', async () => {
@@ -188,7 +191,7 @@ test('todos merge/replace and export/import: newer updatedAt wins and tombstones
   await storeA.remove('todos', 'td_del');
 
   const exported = await storeA.exportAll();
-  assert.equal(exported.meta.schemaVersion, 2);
+  assert.equal(exported.meta.schemaVersion, CURRENT_SCHEMA_VERSION);
   assert.equal(exported.todos.length, 2);
   assert.ok(exported.todos.find((r) => r.id === 'td_del')?.deletedAt);
 

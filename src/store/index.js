@@ -75,6 +75,7 @@ export function createStore(adapter = createLocalAdapter()) {
         dayLogs: adapter.readCollectionSync('dayLogs'),
         todos: adapter.readCollectionSync('todos'),
         quizAttempts: adapter.readCollectionSync('quizAttempts'),
+        mockResults: adapter.readCollectionSync('mockResults'),
         settings: adapter.readSettingsSync(),
         meta: adapter.readMetaSync(),
         activeSession: adapter.readActiveSessionSync(),
@@ -303,6 +304,7 @@ export function createStore(adapter = createLocalAdapter()) {
         dayLogs: adapter.readCollectionSync('dayLogs'),
         todos: adapter.readCollectionSync('todos'),
         quizAttempts: adapter.readCollectionSync('quizAttempts'),
+        mockResults: adapter.readCollectionSync('mockResults'),
         settings: adapter.readSettingsSync(),
         ...(customPack ? { customPack } : {}),
       };

@@ -1,4 +1,5 @@
-import { importQuizTransferCode, parseQuizTransferCode, getPackUnitIdSet } from '../../domain/quiz.js';
+import { parseQuizTransferCode, getPackUnitIdSet } from '../../domain/quiz.js';
+import { importQuizTransferCodeAndBridge } from '../../domain/quizBridge.js';
 import { t } from '../../i18n/ja.js';
 import { openSheet } from './sheet.js';
 import { showToast } from './toast.js';
@@ -87,7 +88,10 @@ export function openQuizImportSheet({ store, pack, onImported }) {
         submitting = true;
         submitBtn.disabled = true;
         try {
-          const res = await importQuizTransferCode(store, pack, raw);
+          const settings = await store.getSettings();
+          const res = await importQuizTransferCodeAndBridge(store, pack, raw, {
+            dayStartHour: settings?.dayStartHour ?? 4,
+          });
           close('imported');
           showToast(
             t('quiz.toastImported', {

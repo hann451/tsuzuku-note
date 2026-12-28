@@ -1,5 +1,5 @@
 import { sanitizeAllowedHref } from '../content/loader.js';
-import { diffDays } from './daykey.js';
+import { diffDays, isValidDayKey } from './daykey.js';
 
 /**
  * Compute daily pace in minutes required to finish estimateMin by dueOn (Design 1-4).
@@ -8,7 +8,7 @@ import { diffDays } from './daykey.js';
  */
 export function computeDailyPaceMin(estimateMin, todayKey, dueOn) {
   const est = Number(estimateMin);
-  if (!Number.isFinite(est) || est <= 0 || !dueOn || !todayKey) {
+  if (!Number.isFinite(est) || est <= 0 || !isValidDayKey(dueOn) || !isValidDayKey(todayKey)) {
     return null;
   }
   const diff = diffDays(todayKey, dueOn);
@@ -34,7 +34,7 @@ export function groupAssignments(tasks = [], todayKey) {
       groups.completed.push(tk);
       continue;
     }
-    if (!tk.dueOn) {
+    if (!isValidDayKey(tk.dueOn)) {
       groups.noDue.push(tk);
       continue;
     }

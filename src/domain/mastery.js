@@ -1,34 +1,189 @@
-import { addDays, diffDays } from './daykey.js';
+import { addDays, diffDays, formatLocalISO } from './daykey.js';
+import { FE_SITE_Q_UNIT_MAP, resolveAttemptUnitId } from './quiz.js';
 import { REVIEW_INTERVALS } from './review.js';
 
 export const DAILY_REVIEW_LIMIT = 3;
-export const MASTERY_BATCH_SIZE = 5;
-export const MASTERY_PASS_MIN = 4; // 4/5 or higher -> pass
-export const MASTERY_BORDERLINE_MIN = 3; // 3/5 -> pass + mandatory next-day review
-export const MASTERY_REVISIT_FAIL_STREAK = 2; // 2 consecutive <=2/5 -> mark revisit & advance
+export const PASS_RATIO = 0.8;
+export const PASS_RULE_VERSION = 3;
+export const MASTERY_PASS_MIN = 4;
+export const MASTERY_REVISIT_FAIL_STREAK = 2; // 2 consecutive failures -> mark revisit & advance
 export const MASTERY_RETENTION_DAYS = 14;
 export const MASTERY_RETENTION_ACCURACY = 80;
 
 /**
- * Evaluate a quiz batch (typically 5 questions) for a unit and return the next mastery state.
- * Rules (claude-pass.out.md §1):
- * - >= 4/5 (or >= 80%): passed -> reviewing, stage 0 (+1d), clear failStreak/revisit
- * - 3/5 (60%..79%): borderline pass -> reviewing, stage 0 (+1d), mandatoryNextDayReview = true
- * - <= 2/5 (< 60%), 1st time: learning, failStreak = 1, returnToVisual = true, retryDifferentQuestions = true
- * - <= 2/5 (< 60%), 2nd consecutive time: revisit = true ("要再訪"), reviewing (+1d), advancePastUnit = true
+ * Single source of truth for unit pass determination (0-2).
+ * `status` is never used for pass checks; only quiz-driven `passed === true && !revisit`.
+ */
+export function isUnitPassed(up) {
+  return Boolean(up && !up.deletedAt && up.passed === true && !up.revisit);
+}
+
+function compareQuestionIds(a, b) {
+  const ma = /^fe-site:(\d+)$/.exec(String(a));
+  const mb = /^fe-site:(\d+)$/.exec(String(b));
+  if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+  return String(a).localeCompare(String(b));
+}
+
+/**
+ * Return sorted `fe-site:N` question IDs assigned to `unitId` using `qUnitMap` + `pack.unitOverrides`.
+ */
+export function getUnitQuestionIds(
+  unitId,
+  { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP } = {}
+) {
+  if (!unitId) return [];
+  const overrides = pack?.unitOverrides && typeof pack.unitOverrides === 'object' ? pack.unitOverrides : null;
+  const ids = new Set();
+
+  if (qUnitMap && typeof qUnitMap === 'object') {
+    for (const [qNumStr, mappedUnit] of Object.entries(qUnitMap)) {
+      const qKey = `fe-site:${qNumStr}`;
+      const effectiveUnit =
+        overrides && typeof overrides[qKey] === 'string' && overrides[qKey]
+          ? overrides[qKey]
+          : mappedUnit;
+      if (effectiveUnit === unitId) {
+        ids.add(qKey);
+      }
+    }
+  }
+
+  if (overrides) {
+    for (const [qKey, mappedUnit] of Object.entries(overrides)) {
+      if (mappedUnit === unitId && /^fe-site:\d+$/.test(qKey)) {
+        ids.add(qKey);
+      }
+    }
+  }
+
+  return Array.from(ids).sort(compareQuestionIds);
+}
+
+/**
+ * Return true when a unit has no quiz questions (or pack explicitly sets passRule: 'no_quiz').
+ * Excluded from pass denominator, readiness check #1, and pace forecast; never auto-passed.
+ */
+export function isNoQuizUnit(unit, { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP } = {}) {
+  if (!unit) return true;
+  if (unit.passRule === 'no_quiz') return true;
+  return getUnitQuestionIds(unit.id, { pack, qUnitMap }).length === 0;
+}
+
+/**
+ * Required correct count for passing a unit of `total` questions: ceil(0.8 * n).
+ * n=2->2, 3->3, 4->4, 5->4, 6->5, 7->6, 8->7.
+ */
+export function getRequiredPassCorrect(total) {
+  const n = Math.max(0, Math.floor(Number(total) || 0));
+  if (n === 0) return 0;
+  return Math.ceil((n * Math.round(PASS_RATIO * 100)) / 100);
+}
+
+/**
+ * Compute cumulative question coverage for a unit within the current pass cycle (P0-2).
+ * - Counts all `fe-site:N` assigned to `unitId` (including pack.unitOverrides).
+ * - Filters attempts to `at > cycleStartedAt` (if `cycleStartedAt` is null, includes all attempts including undated legacy ones).
+ * - Counts ONLY the FIRST attempt per question within the cycle (prevents gaming via repetition).
+ */
+export function computeUnitCoverage(
+  unitId,
+  quizAttempts = [],
+  { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP, cycleStartedAt = null } = {}
+) {
+  const questionIds = getUnitQuestionIds(unitId, { pack, qUnitMap });
+  const questionSet = new Set(questionIds);
+  const total = questionIds.length;
+  const requiredCorrect = getRequiredPassCorrect(total);
+
+  if (total === 0) {
+    return {
+      total: 0,
+      answered: 0,
+      correct: 0,
+      ratio: 0,
+      requiredCorrect: 0,
+      allAnswered: false,
+      remainingIds: [],
+      questionIds: [],
+    };
+  }
+
+  const cycleStartMs =
+    cycleStartedAt && Number.isFinite(Date.parse(cycleStartedAt))
+      ? Date.parse(cycleStartedAt)
+      : null;
+
+  const matching = [];
+  for (const att of quizAttempts || []) {
+    if (!att || att.deletedAt || !att.q || att.syllabus === 'old-only') continue;
+    const resolvedUnit = resolveAttemptUnitId(att, { pack, qUnitMap });
+    if (resolvedUnit !== unitId) continue;
+    if (!questionSet.has(att.q)) continue;
+
+    if (cycleStartMs != null) {
+      if (!att.at) continue; // undated legacy attempts count only in the first cycle (startedAt === null)
+      const ms = Date.parse(att.at);
+      if (!Number.isFinite(ms) || ms <= cycleStartMs) continue;
+    }
+    matching.push(att);
+  }
+
+  // Chronological order (undated legacy first, then ascending timestamp, then id)
+  matching.sort((a, b) => {
+    const ta = a.at && Number.isFinite(Date.parse(a.at)) ? Date.parse(a.at) : -1;
+    const tb = b.at && Number.isFinite(Date.parse(b.at)) ? Date.parse(b.at) : -1;
+    if (ta !== tb) return ta - tb;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+
+  // First attempt per question within this cycle only
+  const firstByQ = new Map();
+  for (const att of matching) {
+    if (!firstByQ.has(att.q)) {
+      firstByQ.set(att.q, att);
+    }
+  }
+
+  let correct = 0;
+  for (const att of firstByQ.values()) {
+    if (att.ok === true) correct += 1;
+  }
+  const answered = firstByQ.size;
+  const remainingIds = questionIds.filter((qId) => !firstByQ.has(qId));
+  const allAnswered = answered >= total;
+  const ratio = total > 0 ? correct / total : 0;
+
+  return {
+    total,
+    answered,
+    correct,
+    ratio,
+    requiredCorrect,
+    allAnswered,
+    remainingIds,
+    questionIds,
+  };
+}
+
+/**
+ * Evaluate a completed unit quiz cycle (core decision logic used by evaluateUnitCoverage).
+ * Rules (P0-2):
+ * - correct >= ceil(0.8 * total): passed -> reviewing, stage 0 (+1d), clear failStreak/revisit
+ * - < 80% (borderline removed):
+ *   - 1st failure: learning, failStreak = 1, returnToVisual = true
+ *   - 2nd consecutive failure: revisit = true ("要再訪"), reviewing (+1d), advancePastUnit = true
  */
 export function evaluateUnitQuizBatch(
   currentProgress,
-  { correct = 0, total = MASTERY_BATCH_SIZE, todayKey } = {}
+  { correct = 0, total = 5, todayKey } = {}
 ) {
   if (!todayKey) throw new Error('todayKey is required');
   const prev = currentProgress || {};
   const safeTotal = Math.max(1, Math.floor(Number(total) || 0));
   const safeCorrect = Math.max(0, Math.min(safeTotal, Math.floor(Number(correct) || 0)));
-  const ratio = safeCorrect / safeTotal;
-  const isPass = safeTotal === 5 ? safeCorrect >= MASTERY_PASS_MIN : ratio >= 0.8;
-  const isBorderline =
-    !isPass && (safeTotal === 5 ? safeCorrect === MASTERY_BORDERLINE_MIN : ratio >= 0.6);
+  const requiredCorrect = getRequiredPassCorrect(safeTotal);
+  const isPass = safeCorrect >= requiredCorrect;
 
   if (isPass) {
     return {
@@ -44,38 +199,23 @@ export function evaluateUnitQuizBatch(
       outcome: 'passed',
       review:
         prev.status === 'mastered'
-          ? prev.review || { stage: REVIEW_INTERVALS.length - 1, dueOn: null, lastResult: 'pass' }
+          ? prev.review || {
+              stage: REVIEW_INTERVALS.length - 1,
+              dueOn: null,
+              lastResult: 'pass',
+              source: 'quiz',
+            }
           : {
               stage: 0,
               dueOn: addDays(todayKey, REVIEW_INTERVALS[0]),
               lastRating: 3,
               lastResult: 'pass',
+              source: 'quiz',
             },
     };
   }
 
-  if (isBorderline) {
-    return {
-      status: 'reviewing',
-      passed: true,
-      passedAt: prev.passedAt || todayKey,
-      revisit: false,
-      failStreak: 0,
-      mandatoryNextDayReview: true,
-      returnToVisual: false,
-      retryDifferentQuestions: false,
-      advancePastUnit: false,
-      outcome: 'borderline',
-      review: {
-        stage: 0,
-        dueOn: addDays(todayKey, REVIEW_INTERVALS[0]),
-        lastRating: 2,
-        lastResult: 'borderline',
-      },
-    };
-  }
-
-  // <= 2/5 (or < 60%)
+  // Below 80%: failure (borderline pass removed)
   const nextFailStreak = (Number(prev.failStreak) || 0) + 1;
   if (nextFailStreak >= MASTERY_REVISIT_FAIL_STREAK) {
     return {
@@ -85,7 +225,7 @@ export function evaluateUnitQuizBatch(
       revisit: true,
       failStreak: nextFailStreak,
       mandatoryNextDayReview: false,
-      returnToVisual: false,
+      returnToVisual: true,
       retryDifferentQuestions: false,
       advancePastUnit: true,
       outcome: 'revisit',
@@ -94,6 +234,7 @@ export function evaluateUnitQuizBatch(
         dueOn: addDays(todayKey, REVIEW_INTERVALS[0]),
         lastRating: 1,
         lastResult: 'revisit',
+        source: 'quiz',
       },
     };
   }
@@ -111,6 +252,250 @@ export function evaluateUnitQuizBatch(
     outcome: 'retry_visual',
     review: prev.review || null,
   };
+}
+
+/**
+ * Evaluate a unit's cumulative coverage and return next mastery state (P0-2).
+ */
+export function evaluateUnitCoverage(
+  currentProgress,
+  {
+    unitId,
+    quizAttempts = [],
+    pack = null,
+    qUnitMap = FE_SITE_Q_UNIT_MAP,
+    todayKey,
+    nowIso = null,
+  } = {}
+) {
+  if (!todayKey) throw new Error('todayKey is required');
+  const prev = currentProgress || {};
+  const cycleStartedAt = prev.passCycle?.startedAt || null;
+  const cov = computeUnitCoverage(unitId, quizAttempts, {
+    pack,
+    qUnitMap,
+    cycleStartedAt,
+  });
+  const coverageSummary = {
+    total: cov.total,
+    answered: cov.answered,
+    correct: cov.correct,
+    ratio: cov.ratio,
+  };
+
+  if (cov.total === 0) {
+    return {
+      status: prev.status || 'untouched',
+      passed: false,
+      passedAt: prev.passedAt || null,
+      revisit: false,
+      failStreak: Number(prev.failStreak) || 0,
+      mandatoryNextDayReview: false,
+      returnToVisual: false,
+      retryDifferentQuestions: false,
+      advancePastUnit: false,
+      passSource: null,
+      passCycle: prev.passCycle || { startedAt: null },
+      coverage: coverageSummary,
+      review: prev.review || null,
+      outcome: 'no_quiz',
+    };
+  }
+
+  if (!cov.allAnswered) {
+    return {
+      status: cov.answered > 0 ? 'learning' : prev.status || 'untouched',
+      passed: false,
+      passedAt: prev.passedAt || null,
+      revisit: Boolean(prev.revisit),
+      failStreak: Number(prev.failStreak) || 0,
+      mandatoryNextDayReview: false,
+      returnToVisual: false,
+      retryDifferentQuestions: false,
+      advancePastUnit: false,
+      passSource: prev.passSource || null,
+      passCycle: prev.passCycle || { startedAt: null },
+      coverage: coverageSummary,
+      review: prev.review || null,
+      outcome: 'partial',
+    };
+  }
+
+  const batchEval = evaluateUnitQuizBatch(prev, {
+    correct: cov.correct,
+    total: cov.total,
+    todayKey,
+  });
+
+  if (batchEval.outcome === 'passed') {
+    return {
+      ...batchEval,
+      passSource: 'quiz_coverage',
+      passCycle: prev.passCycle || { startedAt: null },
+      coverage: coverageSummary,
+    };
+  }
+
+  // Failed cycle: advance passCycle.startedAt so the next attempt starts clean
+  const nextCycleStart = nowIso || formatLocalISO(new Date());
+  return {
+    ...batchEval,
+    passSource: null,
+    passCycle: { startedAt: nextCycleStart },
+    coverage: {
+      total: cov.total,
+      answered: 0,
+      correct: 0,
+      ratio: 0,
+    },
+    failedCycleCoverage: coverageSummary,
+  };
+}
+
+/**
+ * Pure, idempotent normalization of unitProgress pass states (0-4).
+ * 1. passed===true && lastQuizOutcome !== 'borderline' -> keep passed, set passSource:'legacy_batch' if missing.
+ * 2. passed===true && lastQuizOutcome === 'borderline' -> revoke pass, reset to 'learning'.
+ * 3. passed!==true && !revisit && status in ('reviewing','mastered') -> self-eval-only pass -> archive review into legacyReview, reset to 'learning'.
+ * 4. All unpassed units (in pack): run P0-2 coverage check against existing quizAttempts; if passing, mark passed with passSource:'quiz_coverage'.
+ * Returns ONLY the records that changed (calling again on updated list returns []).
+ */
+export function normalizeUnitPassStates({
+  unitProgress = [],
+  quizAttempts = [],
+  pack = null,
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
+  todayKey,
+  nowIso = null,
+} = {}) {
+  const effNowIso = nowIso || formatLocalISO(new Date());
+  const effTodayKey = todayKey || effNowIso.slice(0, 10);
+  const packId = pack?.packId || null;
+
+  const changedById = new Map();
+  const workingByUnit = new Map();
+
+  for (const up of unitProgress || []) {
+    if (!up || up.deletedAt) continue;
+    if (packId && up.packId && up.packId !== packId) continue;
+    workingByUnit.set(up.unitId, up);
+
+    // Rule 1: Keep legitimate quiz passes, tag legacy_batch if passSource unset
+    if (up.passed === true && up.lastQuizOutcome !== 'borderline') {
+      if (!up.passSource) {
+        const next = {
+          ...up,
+          passSource: 'legacy_batch',
+          updatedAt: effNowIso,
+        };
+        workingByUnit.set(up.unitId, next);
+        changedById.set(next.id, next);
+      }
+      continue;
+    }
+
+    // Rule 2: Revoke borderline (60-79%) passes under new 80% rule
+    if (up.passed === true && up.lastQuizOutcome === 'borderline') {
+      const next = {
+        ...up,
+        passed: false,
+        passedAt: null,
+        masteredAt: null,
+        status: 'learning',
+        passSource: null,
+        mandatoryNextDayReview: false,
+        legacyReview: up.legacyReview ?? up.review ?? null,
+        review: null,
+        passCycle: up.passCycle || { startedAt: null },
+        updatedAt: effNowIso,
+      };
+      workingByUnit.set(up.unitId, next);
+      changedById.set(next.id, next);
+      continue;
+    }
+
+    // Rule 3: Demote self-evaluation-only reviewing/mastered (preserve quiz revisit records)
+    if (
+      up.passed !== true &&
+      !up.revisit &&
+      (up.status === 'reviewing' || up.status === 'mastered')
+    ) {
+      const next = {
+        ...up,
+        passed: false,
+        status: 'learning',
+        masteredAt: null,
+        passSource: null,
+        legacyReview: up.legacyReview ?? up.review ?? null,
+        review: null,
+        passCycle: up.passCycle || { startedAt: null },
+        updatedAt: effNowIso,
+      };
+      workingByUnit.set(up.unitId, next);
+      changedById.set(next.id, next);
+    }
+  }
+
+  // Rule 4: Promote unpassed units that satisfy P0-2 cumulative coverage from existing quizAttempts
+  if (pack && Array.isArray(pack.units) && Array.isArray(quizAttempts) && quizAttempts.length > 0) {
+    for (const u of pack.units) {
+      if (!u || isNoQuizUnit(u, { pack, qUnitMap })) continue;
+      const cur = workingByUnit.get(u.id) || null;
+      if (isUnitPassed(cur)) continue;
+
+      const cycleStartedAt = cur?.passCycle?.startedAt || null;
+      const cov = computeUnitCoverage(u.id, quizAttempts, {
+        pack,
+        qUnitMap,
+        cycleStartedAt,
+      });
+      if (!cov.allAnswered || cov.correct < cov.requiredCorrect) continue;
+
+      const ev = evaluateUnitCoverage(cur, {
+        unitId: u.id,
+        quizAttempts,
+        pack,
+        qUnitMap,
+        todayKey: effTodayKey,
+        nowIso: effNowIso,
+      });
+      if (ev.outcome !== 'passed') continue;
+
+      const id = cur?.id || `${pack.packId}:${u.id}`;
+      const next = {
+        ...(cur || {
+          id,
+          packId: pack.packId,
+          unitId: u.id,
+          totalMin: 0,
+          lastStudiedAt: null,
+          lastSelfRating: null,
+          legacyReview: null,
+        }),
+        id,
+        packId: cur?.packId || pack.packId,
+        unitId: u.id,
+        status: ev.status,
+        passed: true,
+        passedAt: ev.passedAt,
+        masteredAt: ev.masteredAt ?? cur?.masteredAt ?? null,
+        revisit: false,
+        failStreak: 0,
+        mandatoryNextDayReview: false,
+        passSource: 'quiz_coverage',
+        passCycle: ev.passCycle,
+        coverage: ev.coverage,
+        review: ev.review,
+        lastQuizOutcome: 'passed',
+        updatedAt: effNowIso,
+        deletedAt: null,
+      };
+      workingByUnit.set(u.id, next);
+      changedById.set(next.id, next);
+    }
+  }
+
+  return Array.from(changedById.values());
 }
 
 /**
@@ -140,6 +525,7 @@ export function applyReviewQuizResult(
         dueOn: addDays(todayKey, REVIEW_INTERVALS[0]),
         lastRating: 1,
         lastResult: 'wrong',
+        source: 'quiz',
       },
     };
   }
@@ -167,6 +553,7 @@ export function applyReviewQuizResult(
         dueOn: null,
         lastRating: 3,
         lastResult: 'correct',
+        source: 'quiz',
       },
     };
   }
@@ -185,6 +572,7 @@ export function applyReviewQuizResult(
       dueOn: addDays(todayKey, REVIEW_INTERVALS[nextStage]),
       lastRating: 3,
       lastResult: 'correct',
+      source: 'quiz',
     },
   };
 }

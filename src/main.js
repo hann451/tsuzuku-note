@@ -8,8 +8,14 @@ import {
 import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { runDeadlineSync, shouldAutoSyncOnVisible } from './domain/deadline-sync.js';
 import { createId } from './domain/id.js';
+import { PASS_RULE_VERSION } from './domain/mastery.js';
+import { computeTodayOneMove, syncMinLineFromPlan } from './domain/phase.js';
 import { QUIZ_LOG_KEY, QUIZ_WRONG_KEY } from './domain/quiz.js';
-import { syncAndBridgeQuizResults } from './domain/quizBridge.js';
+import {
+  normalizeAndPersistUnitPassStates,
+  shouldShowQuizImportBanner,
+  syncAndBridgeQuizResults,
+} from './domain/quizBridge.js';
 import { detectStaleSession } from './domain/session.js';
 import { createSwUpdateManager } from './domain/sw.js';
 import { t } from './i18n/ja.js';
@@ -18,6 +24,7 @@ import { store } from './store/index.js';
 import { ensureIconSprite } from './ui/icon.js';
 import { initPressFeedback } from './ui/press.js';
 import { showToast } from './ui/components/toast.js';
+import { renderKeypointsScreen } from './ui/screens/keypoints.js';
 import { renderKitScreen } from './ui/screens/kit.js';
 import { renderMapScreen } from './ui/screens/map.js';
 import { renderOnboardingScreen } from './ui/screens/onboarding.js';
@@ -481,6 +488,12 @@ function renderRoute(route) {
       onNavigate: (path) => navigate(path),
       onRefresh: () => renderCurrentRoute(),
     });
+  } else if (route === '/keypoints') {
+    screenHandle = renderKeypointsScreen(shell.main, {
+      store,
+      pack: loadedPack,
+      onNavigate: (path) => navigate(path),
+    });
   } else if (route === '/dev/kit') {
     renderKitScreen(shell.main, {
       settings,
@@ -537,8 +550,34 @@ function checkGlobalStaleSession() {
   });
 }
 
-async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) {
+async function syncTodayMinLineFromPlan() {
   if (!loadedPack) return;
+  try {
+    const snap = store.snapshot();
+    const settings = snap.settings || {};
+    const dayStartHour = settings.dayStartHour ?? 4;
+    const todayKey = getDayKey(new Date(), dayStartHour);
+    const deferredUnitIds = Array.isArray(settings.deferredUnitIds) ? settings.deferredUnitIds : [];
+    const oneMove = computeTodayOneMove({
+      pack: loadedPack,
+      unitProgress: snap.unitProgress || [],
+      quizAttempts: snap.quizAttempts || [],
+      mockResults: snap.mockResults || [],
+      sessions: snap.sessions || [],
+      dayLogs: snap.dayLogs || [],
+      settings,
+      todayKey,
+      dayStartHour,
+      deferredUnitIds,
+    });
+    await syncMinLineFromPlan(store, { todayKey, oneMove });
+  } catch {
+    // Non-fatal
+  }
+}
+
+async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) {
+  if (!loadedPack) return { added: 0 };
   try {
     const snap = store.snapshot();
     const dayStartHour = snap.settings?.dayStartHour ?? 4;
@@ -551,6 +590,7 @@ async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) 
         lastQuizOpenedAt: null,
         lastQuizSyncedAt: formatLocalISO(new Date()),
       });
+      await syncTodayMinLineFromPlan();
       if (rerender) renderCurrentRoute();
       if (announce) {
         showToast(`クイズ ${res.added}問を反映しました`, {
@@ -559,9 +599,22 @@ async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) 
           onAction: () => navigate('/map'),
         });
       }
+    } else if (rerender) {
+      const latestSnap = store.snapshot();
+      if (
+        shouldShowQuizImportBanner({
+          meta: latestSnap.meta,
+          quizAttempts: latestSnap.quizAttempts,
+          syncAdded: 0,
+        })
+      ) {
+        renderCurrentRoute();
+      }
     }
+    return res;
   } catch (err) {
     console.warn('Quiz log sync skipped:', err);
+    return { added: 0 };
   }
 }
 
@@ -634,6 +687,18 @@ async function bootstrap() {
       }).catch(() => ({ added: 0, updatedUnits: [] }))
     : { added: 0, updatedUnits: [] };
 
+  // 0-4: Normalize unit pass states right after initial quiz sync (idempotent)
+  const normResult = await normalizeAndPersistUnitPassStates(store, loadedPack, {
+    dayStartHour: settings?.dayStartHour ?? 4,
+  }).catch(() => ({ changed: [], demotedCount: 0, promotedCount: 0 }));
+
+  const metaBeforeNorm = await store.getMeta();
+  const shouldToastPassRuleNorm =
+    metaBeforeNorm?.passRuleVersion !== PASS_RULE_VERSION && normResult.demotedCount > 0;
+  if (metaBeforeNorm?.passRuleVersion !== PASS_RULE_VERSION) {
+    await store.putMeta({ passRuleVersion: PASS_RULE_VERSION });
+  }
+
   // Support explicit ?demo=1 preview URL; otherwise empty first launch shows P0-1 onboarding
   const urlParams = new URLSearchParams(window.location.search || '');
   if (urlParams.get('demo') === '1') {
@@ -651,8 +716,20 @@ async function bootstrap() {
     navigate('/session');
   }
 
+  // 0-4: One-time toast when pass rule normalization reverted self-eval/borderline passes
+  if (shouldToastPassRuleNorm) {
+    showToast(t('passRule.normalizedToast', { n: normResult.demotedCount }), {
+      durationMs: 6000,
+    });
+  }
+
   // P0-3d: Notify when startup synced new quiz answers
   if (initialSync && initialSync.added > 0) {
+    await store.putMeta({
+      lastQuizOpenedAt: null,
+      lastQuizSyncedAt: formatLocalISO(new Date()),
+    });
+    await syncTodayMinLineFromPlan();
     showToast(`クイズ ${initialSync.added}問を反映しました`, {
       actionLabel: '見る',
       durationMs: 5000,

@@ -9,8 +9,8 @@
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-2741353c91';
-const CONTENT_CACHE = 'content-54ad5c164e';
+const SHELL_CACHE = 'shell-6915e8fbe5';
+const CONTENT_CACHE = 'content-0a72c9ae57';
 
 const SHELL_ASSETS = [
   './',
@@ -59,6 +59,7 @@ const SHELL_ASSETS = [
   './src/ui/icon.js',
   './src/ui/press.js',
   './src/ui/screens/clock.js',
+  './src/ui/screens/keypoints.js',
   './src/ui/screens/kit.js',
   './src/ui/screens/map.js',
   './src/ui/screens/onboarding.js',
@@ -68,6 +69,7 @@ const SHELL_ASSETS = [
   './src/ui/screens/session.js',
   './src/ui/screens/settings.js',
   './src/ui/screens/shell.js',
+  './src/ui/screens/today-actions.js',
   './src/ui/screens/today.js',
 ];
 

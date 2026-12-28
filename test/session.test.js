@@ -242,12 +242,14 @@ test('P1-C (Reaudit): retrying session save after QuotaExceededError rolls back 
   const store = createStore(createLocalAdapter({ storage }));
   await store.init();
 
-  // Existing progress: stage 0, totalMin 30
+  // Existing progress: passed unit at stage 0, totalMin 30
   await store.put('unitProgress', {
     id: 'fe-sample:fe-a-0101',
     packId: 'fe-sample',
     unitId: 'fe-a-0101',
-    status: 'learning',
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-26',
     review: { stage: 0, dueOn: '2026-12-27', lastRating: 2 },
     lastStudiedAt: '2026-12-26T10:00:00+09:00',
     totalMin: 30,

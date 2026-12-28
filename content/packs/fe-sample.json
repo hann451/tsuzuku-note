@@ -14,6 +14,10 @@
     "quizBase": "https://hann451.github.io/fe-exam-site/quiz.html",
     "animBase": "https://hann451.github.io/fe-exam-site/anim/"
   },
+  "officialResources": {
+    "publicExamUrl": "https://www.ipa.go.jp/shiken/syllabus/henkou/2022/20221226.html",
+    "label": "IPA公開問題（サンプル問題セット）"
+  },
   "quizSources": {
     "fe-site": {
       "label": "FE学習サイト",
@@ -312,11 +316,11 @@
         },
         {
           "type": "quiz",
-          "label": "近い問題を出題（CPUと命令実行）",
+          "label": "出題（入出力装置とインタフェース）",
           "href": "{quizBase}?unit=fe-a-0303"
         }
       ],
-      "quiz": "partial",
+      "quiz": "full",
       "keyPoint": "USB・DMAなど入出力のつなぎ方と転送の特徴",
       "visualSlug": "io-interface",
       "examWeight": 0.0189
