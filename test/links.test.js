@@ -372,7 +372,7 @@ test('Brief 8: fe-sample.json defaultLinks resolve unit guide/quiz and minimal l
 
   // P2-2: none-coverage guide links use action-oriented label instead of contradictory "解説なし（...）"
   const noneGuideUnit = sampleJson.units.find((u) => u.id === 'fe-a-0104');
-  assert.equal(noneGuideUnit.links[0].label, '第1章 基礎理論を開く（単元の解説なし）');
+  assert.equal(noneGuideUnit.links[0].label, '解説（第1章 基礎理論）');
   assert.ok(
     sampleJson.units.every(
       (u) => !u.links.some((l) => l.type === 'guide' && l.label.startsWith('解説なし'))
