@@ -17,6 +17,7 @@ import { buildExportPayload, importBackupText } from '../src/domain/export.js';
 import {
   computeUnitCoverage,
   getRequiredPassCorrect,
+  getUnitQuestionIds,
   isUnitPassed,
 } from '../src/domain/mastery.js';
 import {
@@ -542,8 +543,12 @@ test('TD-06: review step count matches questionIds, prioritizes unresolved wrong
     review: { stage: 0, dueOn: addDays(todayKey, -(i + 1)), source: 'quiz' },
   }));
 
-  // In fe-a-0101 (q 1..5): q4 is unresolved wrong; q1..q3,q5 are correct on newer dates
-  // In fe-a-0102 (q 6..8): all correct, q7 is oldest attempted -> q7 should be picked
+  // In fe-a-0101 (q 1..5 in fixture): q4 is unresolved wrong; q1..q3,q5 are correct on newer dates
+  // In fe-a-0102 (q 6..8 in fixture): all correct, q7 is oldest attempted -> q7 should be picked
+  const reviewMap = {
+    1: 'fe-a-0101', 2: 'fe-a-0101', 3: 'fe-a-0101', 4: 'fe-a-0101', 5: 'fe-a-0101',
+    6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102',
+  };
   const attempts = [
     { id: 'r1', q: 'fe-site:1', u: 'fe-a-0101', ok: true, at: '2026-12-20T10:00:00+09:00' },
     { id: 'r2', q: 'fe-site:2', u: 'fe-a-0101', ok: true, at: '2026-12-21T10:00:00+09:00' },
@@ -559,7 +564,7 @@ test('TD-06: review step count matches questionIds, prioritizes unresolved wrong
   const directReview = buildReviewStep(
     [{ unitId: 'fe-a-0101' }, { unitId: 'fe-a-0102' }],
     attempts,
-    { pack: samplePack }
+    { pack: samplePack, qUnitMap: reviewMap }
   );
   assert.ok(directReview);
   assert.equal(directReview.kind, 'review');
@@ -909,11 +914,14 @@ test('QS-02: quiz import banner shows within 2h on 0-sync return and imports TQR
   await store.init();
   await store.putMeta({ lastQuizOpenedAt: openedIso });
 
-  const tqrAttempts = [
-    { id: 'qs02_1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:05:00+09:00' },
-    { id: 'qs02_2', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:06:00+09:00' },
-    { id: 'qs02_3', q: 'fe-site:8', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:07:00+09:00' },
-  ];
+  const qIds0102 = getUnitQuestionIds('fe-a-0102', { pack: samplePack });
+  const tqrAttempts = qIds0102.map((qId, idx) => ({
+    id: `qs02_${idx + 1}`,
+    q: qId,
+    u: 'fe-a-0102',
+    ok: true,
+    at: `2026-12-28T10:${String(5 + idx).padStart(2, '0')}:00+09:00`,
+  }));
   const tqrCode = encodeQuizTransferCode(tqrAttempts);
 
   let fallbackCalled = false;
@@ -928,7 +936,7 @@ test('QS-02: quiz import banner shows within 2h on 0-sync return and imports TQR
   });
   assert.equal(clipRes.imported, true);
   assert.equal(clipRes.method, 'clipboard');
-  assert.equal(clipRes.added, 3);
+  assert.equal(clipRes.added, qIds0102.length);
   assert.equal(fallbackCalled, false);
   assert.equal((await store.getMeta()).lastQuizOpenedAt, null);
   const up = await store.get('unitProgress', 'fe-sample:fe-a-0102');
@@ -977,10 +985,16 @@ test('Swarm #5: pass condition wording explicitly states required correct count 
     assert.ok(copy.includes(`全${n}問中${expectedK}問正解で通過`), `unexpected copy: ${copy}`);
   }
 
-  // Concrete check on 3-question unit fe-a-0102
-  const cov = computeUnitCoverage('fe-a-0102', [], { pack: samplePack });
-  assert.equal(cov.total, 3);
-  assert.equal(cov.requiredCorrect, 3);
+  // Concrete check on real 10-question unit fe-a-0102 and synthetic 3-question unit
+  const covReal = computeUnitCoverage('fe-a-0102', [], { pack: samplePack });
+  assert.equal(covReal.total, 10);
+  assert.equal(covReal.requiredCorrect, 8);
+  const cov3 = computeUnitCoverage('fe-a-0102', [], {
+    pack: samplePack,
+    qUnitMap: { 6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102' },
+  });
+  assert.equal(cov3.total, 3);
+  assert.equal(cov3.requiredCorrect, 3);
 });
 
 // ---------------------------------------------------------------------------

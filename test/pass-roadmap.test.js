@@ -16,6 +16,7 @@ import {
   applyReviewQuizResult,
   DAILY_REVIEW_LIMIT,
   evaluateUnitQuizBatch,
+  getUnitQuestionIds,
   selectDailyReviewBatch,
 } from '../src/domain/mastery.js';
 import {
@@ -56,24 +57,25 @@ function makeSession(dayKey, minutes = 15) {
 // ---------------------------------------------------------------------------
 // 便1: quizBridge — quiz results update unitProgress (same-origin + #r= hash)
 // ---------------------------------------------------------------------------
-test('Pass 便1: syncAndBridgeQuizResults updates unitProgress when 5 questions are solved (same-origin and #r= hash)', async () => {
+test('Pass 便1: syncAndBridgeQuizResults updates unitProgress when all unit questions are solved (same-origin and #r= hash)', async () => {
   const { store, storage } = createMemoryStore();
   await store.init();
 
-  const batch5 = [
-    { id: 'b1', q: 'fe-site:1', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:00:00+09:00' },
-    { id: 'b2', q: 'fe-site:2', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:01:00+09:00' },
-    { id: 'b3', q: 'fe-site:3', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:02:00+09:00' },
-    { id: 'b4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:03:00+09:00' },
-    { id: 'b5', q: 'fe-site:5', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:04:00+09:00' },
-  ];
-  storage.setItem(QUIZ_LOG_KEY, JSON.stringify(batch5));
+  const qIds0101 = getUnitQuestionIds('fe-a-0101', { pack: samplePack });
+  const batch0101 = qIds0101.map((qId, idx) => ({
+    id: `b${idx + 1}`,
+    q: qId,
+    u: 'fe-a-0101',
+    ok: idx < qIds0101.length - 1, // 9/10 >= 80% -> passed
+    at: `2026-12-28T10:${String(idx).padStart(2, '0')}:00+09:00`,
+  }));
+  storage.setItem(QUIZ_LOG_KEY, JSON.stringify(batch0101));
 
   const res = await syncAndBridgeQuizResults(store, samplePack, {
     storage,
     todayKey: '2026-12-28',
   });
-  assert.equal(res.added, 5);
+  assert.equal(res.added, qIds0101.length);
   assert.equal(res.updatedUnits.length, 1);
   assert.equal(res.updatedUnits[0].unitId, 'fe-a-0101');
   assert.equal(res.updatedUnits[0].outcome, 'passed');
@@ -84,16 +86,24 @@ test('Pass 便1: syncAndBridgeQuizResults updates unitProgress when 5 questions 
   assert.equal(up.review.dueOn, '2026-12-29');
 
   // Cross-origin `#r=` hash payload (TQR1 and compact base64url)
-  // fe-a-0102 has 3 questions (6,7,8): 1st attempt per question is all correct -> passed under P0-2 coverage rule
+  // 1st attempt per question in fe-a-0102 is all correct -> passed under P0-2 coverage rule
+  const qIds0102 = getUnitQuestionIds('fe-a-0102', { pack: samplePack });
   const hashAttempts = [
-    { id: 'h1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T11:00:00+09:00' },
-    { id: 'h2', q: 'fe-site:7', u: 'fe-a-0102', ok: true, at: '2026-12-28T11:01:00+09:00' },
-    { id: 'h3', q: 'fe-site:8', u: 'fe-a-0102', ok: true, at: '2026-12-28T11:02:00+09:00' },
-    { id: 'h4', q: 'fe-site:6', u: 'fe-a-0102', ok: false, at: '2026-12-28T11:03:00+09:00' },
-    { id: 'h5', q: 'fe-site:7', u: 'fe-a-0102', ok: false, at: '2026-12-28T11:04:00+09:00' },
+    ...qIds0102.map((qId, idx) => ({
+      id: `h${idx + 1}`,
+      q: qId,
+      u: 'fe-a-0102',
+      ok: true,
+      at: `2026-12-28T11:${String(idx).padStart(2, '0')}:00+09:00`,
+    })),
+    { id: 'h_extra1', q: qIds0102[0], u: 'fe-a-0102', ok: false, at: '2026-12-28T11:30:00+09:00' },
+    { id: 'h_extra2', q: qIds0102[1], u: 'fe-a-0102', ok: false, at: '2026-12-28T11:31:00+09:00' },
   ];
   const compactEncoded = encodeQuizHashPayload(hashAttempts);
-  assert.equal(parseQuizHashResults(`https://example.invalid/#/today?r=${compactEncoded}`, new Set(['fe-a-0102'])).length, 5);
+  assert.equal(
+    parseQuizHashResults(`https://example.invalid/#/today?r=${compactEncoded}`, new Set(['fe-a-0102'])).length,
+    hashAttempts.length
+  );
 
   const tqr = encodeQuizTransferCode(hashAttempts);
   const res2 = await syncAndBridgeQuizResults(store, samplePack, {
@@ -101,7 +111,7 @@ test('Pass 便1: syncAndBridgeQuizResults updates unitProgress when 5 questions 
     urlOrHash: `https://example.invalid/#/today?r=${encodeURIComponent(tqr)}`,
     todayKey: '2026-12-28',
   });
-  assert.equal(res2.added, 5);
+  assert.equal(res2.added, hashAttempts.length);
   const up2 = await store.get('unitProgress', 'fe-sample:fe-a-0102');
   assert.equal(up2.status, 'reviewing');
   assert.equal(up2.passed, true);

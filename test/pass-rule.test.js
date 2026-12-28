@@ -315,6 +315,7 @@ test('CV-01: 3-question unit passes across two days (2 correct day 1 + 1 correct
   const { store, storage } = createMemoryStore();
   await store.init();
   assert.equal(PASS_RATIO, 0.8);
+  const qMap3 = { 6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102' };
 
   // Day 1: 2 of 3 questions in fe-a-0102 (q6, q7)
   const day1 = [
@@ -325,6 +326,7 @@ test('CV-01: 3-question unit passes across two days (2 correct day 1 + 1 correct
   const res1 = await syncAndBridgeQuizResults(store, samplePack, {
     storage,
     todayKey: '2026-12-27',
+    qUnitMap: qMap3,
   });
   assert.equal(res1.updatedUnits[0].outcome, 'partial');
   let up = await store.get('unitProgress', 'fe-sample:fe-a-0102');
@@ -343,6 +345,7 @@ test('CV-01: 3-question unit passes across two days (2 correct day 1 + 1 correct
   const res2 = await syncAndBridgeQuizResults(store, samplePack, {
     storage,
     todayKey: '2026-12-28',
+    qUnitMap: qMap3,
   });
   assert.equal(res2.updatedUnits[0].outcome, 'passed');
   up = await store.get('unitProgress', 'fe-sample:fe-a-0102');
@@ -354,6 +357,7 @@ test('CV-01: 3-question unit passes across two days (2 correct day 1 + 1 correct
 test('CV-02: failing 3-question unit (2/3) resets passCycle so prior attempts do not count in new cycle', async () => {
   const { store } = createMemoryStore();
   await store.init();
+  const qMap3 = { 6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102' };
 
   const cycle1 = [
     { id: 'cv02_1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:00:00+09:00' },
@@ -365,6 +369,7 @@ test('CV-02: failing 3-question unit (2/3) resets passCycle so prior attempts do
   const r1 = await applyQuizResultsToUnitProgress(store, samplePack, cycle1, {
     todayKey: '2026-12-28',
     now: new Date('2026-12-28T10:03:00+09:00'),
+    qUnitMap: qMap3,
   });
   assert.equal(r1.updatedUnits[0].outcome, 'retry_visual');
   const up1 = await store.get('unitProgress', 'fe-sample:fe-a-0102');
@@ -378,6 +383,7 @@ test('CV-02: failing 3-question unit (2/3) resets passCycle so prior attempts do
   const r2 = await applyQuizResultsToUnitProgress(store, samplePack, [nextAtt], {
     todayKey: '2026-12-28',
     now: new Date('2026-12-28T11:01:00+09:00'),
+    qUnitMap: qMap3,
   });
   assert.equal(r2.updatedUnits[0].outcome, 'partial');
   const up2 = await store.get('unitProgress', 'fe-sample:fe-a-0102');
@@ -386,22 +392,30 @@ test('CV-02: failing 3-question unit (2/3) resets passCycle so prior attempts do
   assert.equal(up2.coverage.correct, 1);
 });
 
-test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pass), n=2 (1/2 fail, 2/2 pass)', () => {
+test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pass), n=2 (1/2 fail, 2/2 pass), n=10 (7/10 fail, 8/10 pass)', () => {
   const makeAttempts = (qNums, unitId, correctCount) =>
     qNums.map((num, i) => ({
       id: `b_${unitId}_${num}_${correctCount}`,
       q: `fe-site:${num}`,
       u: unitId,
       ok: i < correctCount,
-      at: `2026-12-28T10:0${i}:00+09:00`,
+      at: `2026-12-28T10:${String(i).padStart(2, '0')}:00+09:00`,
     }));
 
-  // n=5: fe-a-0101 (q1..5)
+  const boundaryMap = {
+    1: 'fe-a-0101', 2: 'fe-a-0101', 3: 'fe-a-0101', 4: 'fe-a-0101', 5: 'fe-a-0101',
+    33: 'fe-a-0602', 34: 'fe-a-0602', 35: 'fe-a-0602', 36: 'fe-a-0602',
+    37: 'fe-a-0602', 39: 'fe-a-0602', 40: 'fe-a-0602', 41: 'fe-a-0602',
+    14: 'fe-a-0202', 15: 'fe-a-0202',
+  };
+
+  // n=5
   assert.equal(
     evaluateUnitCoverage(null, {
       unitId: 'fe-a-0101',
       quizAttempts: makeAttempts([1, 2, 3, 4, 5], 'fe-a-0101', 4),
       pack: samplePack,
+      qUnitMap: boundaryMap,
       todayKey: '2026-12-28',
     }).outcome,
     'passed'
@@ -411,19 +425,20 @@ test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pa
       unitId: 'fe-a-0101',
       quizAttempts: makeAttempts([1, 2, 3, 4, 5], 'fe-a-0101', 3),
       pack: samplePack,
+      qUnitMap: boundaryMap,
       todayKey: '2026-12-28',
     }).outcome,
     'retry_visual'
   );
 
-  // n=8: fe-a-0602 (8 questions: 33,34,35,36,37,39,40,41)
-  const q8 = getUnitQuestionIds('fe-a-0602', { pack: samplePack }).map((q) => Number(q.split(':')[1]));
-  assert.equal(q8.length, 8);
+  // n=8
+  const q8 = [33, 34, 35, 36, 37, 39, 40, 41];
   assert.equal(
     evaluateUnitCoverage(null, {
       unitId: 'fe-a-0602',
       quizAttempts: makeAttempts(q8, 'fe-a-0602', 6),
       pack: samplePack,
+      qUnitMap: boundaryMap,
       todayKey: '2026-12-28',
     }).outcome,
     'retry_visual'
@@ -433,17 +448,19 @@ test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pa
       unitId: 'fe-a-0602',
       quizAttempts: makeAttempts(q8, 'fe-a-0602', 7),
       pack: samplePack,
+      qUnitMap: boundaryMap,
       todayKey: '2026-12-28',
     }).outcome,
     'passed'
   );
 
-  // n=2: fe-a-0202 (q14, q15)
+  // n=2
   assert.equal(
     evaluateUnitCoverage(null, {
       unitId: 'fe-a-0202',
       quizAttempts: makeAttempts([14, 15], 'fe-a-0202', 1),
       pack: samplePack,
+      qUnitMap: boundaryMap,
       todayKey: '2026-12-28',
     }).outcome,
     'retry_visual'
@@ -453,6 +470,29 @@ test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pa
       unitId: 'fe-a-0202',
       quizAttempts: makeAttempts([14, 15], 'fe-a-0202', 2),
       pack: samplePack,
+      qUnitMap: boundaryMap,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'passed'
+  );
+
+  // n=10 (real expanded fe-a-0602)
+  const q10 = getUnitQuestionIds('fe-a-0602', { pack: samplePack }).map((q) => Number(q.split(':')[1]));
+  assert.equal(q10.length, 10);
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0602',
+      quizAttempts: makeAttempts(q10, 'fe-a-0602', 7),
+      pack: samplePack,
+      todayKey: '2026-12-28',
+    }).outcome,
+    'retry_visual'
+  );
+  assert.equal(
+    evaluateUnitCoverage(null, {
+      unitId: 'fe-a-0602',
+      quizAttempts: makeAttempts(q10, 'fe-a-0602', 8),
+      pack: samplePack,
       todayKey: '2026-12-28',
     }).outcome,
     'passed'
@@ -460,12 +500,13 @@ test('CV-03: boundary thresholds n=5 (4/5 pass, 3/5 fail), n=8 (6/8 fail, 7/8 pa
 });
 
 test('CV-04: repeated attempts on same question count only once (first attempt in cycle)', () => {
+  const qMap3 = { 6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102' };
   const attempts = [
     { id: 'r1', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:00:00+09:00' },
     { id: 'r2', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:01:00+09:00' },
     { id: 'r3', q: 'fe-site:6', u: 'fe-a-0102', ok: true, at: '2026-12-28T10:02:00+09:00' },
   ];
-  const cov = computeUnitCoverage('fe-a-0102', attempts, { pack: samplePack });
+  const cov = computeUnitCoverage('fe-a-0102', attempts, { pack: samplePack, qUnitMap: qMap3 });
   assert.equal(cov.total, 3);
   assert.equal(cov.answered, 1);
   assert.equal(cov.allAnswered, false);
@@ -481,6 +522,7 @@ test('CV-04: repeated attempts on same question count only once (first attempt i
     unitId: 'fe-a-0102',
     quizAttempts: gaming,
     pack: samplePack,
+    qUnitMap: qMap3,
     todayKey: '2026-12-28',
   });
   assert.equal(ev.outcome, 'retry_visual');
@@ -491,18 +533,24 @@ test('CV-05: free-solved attempts directly in fequiz_log_v1 (without note) combi
   const { store, storage } = createMemoryStore();
   await store.init();
 
+  const qIds0202 = getUnitQuestionIds('fe-a-0202', { pack: samplePack });
   storage.setItem(
     QUIZ_LOG_KEY,
-    JSON.stringify([
-      { id: 'free1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T09:00:00+09:00' },
-      { id: 'free2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-28T09:05:00+09:00' },
-    ])
+    JSON.stringify(
+      qIds0202.map((qId, idx) => ({
+        id: `free${idx + 1}`,
+        q: qId,
+        u: 'fe-a-0202',
+        ok: true,
+        at: `2026-12-28T09:${String(idx).padStart(2, '0')}:00+09:00`,
+      }))
+    )
   );
   const res = await syncAndBridgeQuizResults(store, samplePack, {
     storage,
     todayKey: '2026-12-28',
   });
-  assert.equal(res.added, 2);
+  assert.equal(res.added, qIds0202.length);
   const up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
   assert.equal(up.passed, true);
   assert.equal(up.passSource, 'quiz_coverage');
@@ -512,18 +560,20 @@ test('CV-06: 2 consecutive failures set revisit=true, advance today one-move to 
   const { store } = createMemoryStore();
   await store.init();
 
-  // Fail 1 (fe-a-0101: q1..q5 -> 2/5 fail)
-  const f1 = [
-    { id: 'f1_1', q: 'fe-site:1', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:00:00+09:00' },
-    { id: 'f1_2', q: 'fe-site:2', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:01:00+09:00' },
-    { id: 'f1_3', q: 'fe-site:3', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:02:00+09:00' },
-    { id: 'f1_4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:03:00+09:00' },
-    { id: 'f1_5', q: 'fe-site:5', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:04:00+09:00' },
-  ];
+  const qIds0101 = getUnitQuestionIds('fe-a-0101', { pack: samplePack });
+
+  // Fail 1 (fe-a-0101: 40% fail)
+  const f1 = qIds0101.map((qId, idx) => ({
+    id: `f1_${idx + 1}`,
+    q: qId,
+    u: 'fe-a-0101',
+    ok: idx % 3 === 0,
+    at: `2026-12-28T10:${String(idx).padStart(2, '0')}:00+09:00`,
+  }));
   for (const a of f1) await store.put('quizAttempts', a);
   await applyQuizResultsToUnitProgress(store, samplePack, f1, {
     todayKey: '2026-12-28',
-    now: new Date('2026-12-28T10:05:00+09:00'),
+    now: new Date('2026-12-28T10:30:00+09:00'),
   });
   let up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
   assert.equal(up.failStreak, 1);
@@ -540,17 +590,17 @@ test('CV-06: 2 consecutive failures set revisit=true, advance today one-move to 
   assert.equal(moveAfter1.activeUnit?.id, 'fe-a-0101');
 
   // Fail 2 -> revisit=true
-  const f2 = [
-    { id: 'f2_1', q: 'fe-site:1', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:00:00+09:00' },
-    { id: 'f2_2', q: 'fe-site:2', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:01:00+09:00' },
-    { id: 'f2_3', q: 'fe-site:3', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:02:00+09:00' },
-    { id: 'f2_4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T11:03:00+09:00' },
-    { id: 'f2_5', q: 'fe-site:5', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:04:00+09:00' },
-  ];
+  const f2 = qIds0101.map((qId, idx) => ({
+    id: `f2_${idx + 1}`,
+    q: qId,
+    u: 'fe-a-0101',
+    ok: idx === 0,
+    at: `2026-12-28T11:${String(idx).padStart(2, '0')}:00+09:00`,
+  }));
   for (const a of f2) await store.put('quizAttempts', a);
   await applyQuizResultsToUnitProgress(store, samplePack, f2, {
     todayKey: '2026-12-28',
-    now: new Date('2026-12-28T11:05:00+09:00'),
+    now: new Date('2026-12-28T11:30:00+09:00'),
   });
   up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
   assert.equal(up.failStreak, 2);
@@ -602,17 +652,17 @@ test('CV-06: 2 consecutive failures set revisit=true, advance today one-move to 
   );
 
   // Pass on 3rd cycle -> revisit clears
-  const p3 = [
-    { id: 'p3_1', q: 'fe-site:1', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:00:00+09:00' },
-    { id: 'p3_2', q: 'fe-site:2', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:01:00+09:00' },
-    { id: 'p3_3', q: 'fe-site:3', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:02:00+09:00' },
-    { id: 'p3_4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:03:00+09:00' },
-    { id: 'p3_5', q: 'fe-site:5', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:04:00+09:00' },
-  ];
+  const p3 = qIds0101.map((qId, idx) => ({
+    id: `p3_${idx + 1}`,
+    q: qId,
+    u: 'fe-a-0101',
+    ok: true,
+    at: `2026-12-28T12:${String(idx).padStart(2, '0')}:00+09:00`,
+  }));
   for (const a of p3) await store.put('quizAttempts', a);
   await applyQuizResultsToUnitProgress(store, samplePack, p3, {
     todayKey: '2026-12-28',
-    now: new Date('2026-12-28T12:05:00+09:00'),
+    now: new Date('2026-12-28T12:30:00+09:00'),
   });
   up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
   assert.equal(up.passed, true);
@@ -669,13 +719,14 @@ test('CV-08: undated legacy attempts count only in initial cycle (startedAt=null
 });
 
 test('CV-09: pack.unitOverrides re-routes question mapping and coverage to overridden unit', () => {
+  const baseMap = { 6: 'fe-a-0102', 7: 'fe-a-0102', 8: 'fe-a-0102', 14: 'fe-a-0202' };
   const customPack = {
     ...samplePack,
     unitOverrides: {
       'fe-site:14': 'fe-a-0102',
     },
   };
-  const qIds0102 = getUnitQuestionIds('fe-a-0102', { pack: customPack });
+  const qIds0102 = getUnitQuestionIds('fe-a-0102', { pack: customPack, qUnitMap: baseMap });
   assert.ok(qIds0102.includes('fe-site:14'));
   assert.equal(qIds0102.length, 4); // 6, 7, 8, 14
 
@@ -686,7 +737,7 @@ test('CV-09: pack.unitOverrides re-routes question mapping and coverage to overr
     // Stored under old unit fe-a-0202, re-resolved to fe-a-0102 via unitOverrides
     { id: 'ov4', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T10:03:00+09:00' },
   ];
-  const cov = computeUnitCoverage('fe-a-0102', attempts, { pack: customPack });
+  const cov = computeUnitCoverage('fe-a-0102', attempts, { pack: customPack, qUnitMap: baseMap });
   assert.equal(cov.total, 4);
   assert.equal(cov.answered, 4);
   assert.equal(cov.correct, 4);
@@ -697,10 +748,10 @@ test('CV-09: pack.unitOverrides re-routes question mapping and coverage to overr
 // ZQ-01..ZQ-03: Zero-question units, generic no_quiz exception, map parity
 // ---------------------------------------------------------------------------
 
-test('ZQ-01: every FE pack unit has >= 1 question and fe-a-0303 has exactly 5 questions (171-175)', () => {
+test('ZQ-01: every FE pack unit has >= 5 questions and fe-a-0303 has 6 questions (171-175, 379)', () => {
   for (const u of samplePack.units) {
     const qIds = getUnitQuestionIds(u.id, { pack: samplePack });
-    assert.ok(qIds.length >= 1, `Unit ${u.id} (${u.title}) has 0 questions`);
+    assert.ok(qIds.length >= 5, `Unit ${u.id} (${u.title}) has only ${qIds.length} questions`);
     assert.equal(isNoQuizUnit(u, { pack: samplePack }), false);
   }
   const q0303 = getUnitQuestionIds('fe-a-0303', { pack: samplePack });
@@ -710,6 +761,7 @@ test('ZQ-01: every FE pack unit has >= 1 question and fe-a-0303 has exactly 5 qu
     'fe-site:173',
     'fe-site:174',
     'fe-site:175',
+    'fe-site:379',
   ]);
 });
 
@@ -904,10 +956,14 @@ test('MG-03: normalizeUnitPassStates revokes borderline passes and keeps legitim
 });
 
 test('MG-04: normalizeUnitPassStates promotes unpassed units that satisfy P0-2 coverage from existing quizAttempts', () => {
-  const attempts = [
-    { id: 'm1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-27T10:00:00+09:00' },
-    { id: 'm2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-27T10:01:00+09:00' },
-  ];
+  const qIds0202 = getUnitQuestionIds('fe-a-0202', { pack: samplePack });
+  const attempts = qIds0202.map((qId, idx) => ({
+    id: `m${idx + 1}`,
+    q: qId,
+    u: 'fe-a-0202',
+    ok: true,
+    at: `2026-12-27T10:${String(idx).padStart(2, '0')}:00+09:00`,
+  }));
 
   const changed = normalizeUnitPassStates({
     unitProgress: [],
@@ -976,24 +1032,26 @@ test('P2: map manual status options disable reviewing/mastered for unpassed unit
   );
 });
 
-test('Regression: fe-a-0201 display score matches exact unit question IDs (16,159,160), never contradicts 0/3 coverage, and passes on same-batch retry', async () => {
+test('Regression: fe-a-0201 display score matches exact unit question IDs, never contradicts 0/N coverage, and passes on same-batch retry', async () => {
   const { store, storage } = createMemoryStore();
   await store.init();
 
-  assert.deepEqual(getUnitQuestionIds('fe-a-0201', { pack: samplePack }), [
-    'fe-site:16',
-    'fe-site:159',
-    'fe-site:160',
-  ]);
+  const qIds0201 = getUnitQuestionIds('fe-a-0201', { pack: samplePack });
+  assert.equal(qIds0201.length, 10);
+  assert.ok(qIds0201.includes('fe-site:16') && qIds0201.includes('fe-site:159') && qIds0201.includes('fe-site:160'));
 
-  // 1) Cycle 1 fails (2/3) + unrelated questions tagged with u='fe-a-0201' (fe-site:14 -> fe-a-0202, fe-site:999 -> unmapped)
+  // 1) Cycle 1 fails (7/10 < 80%) + unrelated questions tagged with u='fe-a-0201' (fe-site:14 -> fe-a-0202, fe-site:999 -> unmapped)
   const batch1 = [
-    { id: 'r1', q: 'fe-site:14', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:00+09:00' },
-    { id: 'r2', q: 'fe-site:15', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:30+09:00' },
-    { id: 'r3', q: 'fe-site:999', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:45+09:00' },
-    { id: 'r4', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:01:00+09:00' },
-    { id: 'r5', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:02:00+09:00' },
-    { id: 'r6', q: 'fe-site:160', u: 'fe-a-0201', ok: false, at: '2026-12-28T10:03:00+09:00' },
+    { id: 'r_f1', q: 'fe-site:14', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'r_f2', q: 'fe-site:15', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:30+09:00' },
+    { id: 'r_f3', q: 'fe-site:999', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:45+09:00' },
+    ...qIds0201.map((qId, idx) => ({
+      id: `r_${idx + 1}`,
+      q: qId,
+      u: 'fe-a-0201',
+      ok: idx < 7,
+      at: `2026-12-28T10:${String(1 + idx).padStart(2, '0')}:00+09:00`,
+    })),
   ];
   storage.setItem(QUIZ_LOG_KEY, JSON.stringify(batch1));
   await syncAndBridgeQuizResults(store, samplePack, { storage, todayKey: '2026-12-28' });
@@ -1005,9 +1063,9 @@ test('Regression: fe-a-0201 display score matches exact unit question IDs (16,15
     pack: samplePack,
     cycleStartedAt: up1.passCycle?.startedAt || null,
   });
-  assert.equal(cov1.total, 3);
+  assert.equal(cov1.total, 10);
   assert.equal(cov1.answered, 0);
-  // Display score must NOT contradict 0/3 coverage with "正解 4/5" or "正解 2/3"
+  // Display score must NOT contradict 0/10 coverage
   const score1 = computeUnitDisplayScore('fe-a-0201', {
     progress: up1,
     quizAttempts: attempts1,
@@ -1016,13 +1074,13 @@ test('Regression: fe-a-0201 display score matches exact unit question IDs (16,15
   });
   assert.equal(score1, null);
   // Unmapped fe-site:999 must not leak into computeQuizStatsByUnit for fe-a-0201
-  assert.equal(computeQuizStatsByUnit(attempts1, { pack: samplePack }).get('fe-a-0201').total, 3);
+  assert.equal(computeQuizStatsByUnit(attempts1, { pack: samplePack }).get('fe-a-0201').total, 10);
 
-  // 2) Partial Cycle 2 progress (2/3 answered, 2 correct) -> display score matches coverage (正解 2/3)
+  // 2) Partial Cycle 2 progress (2/10 answered, 2 correct) -> display score matches coverage (正解 2/10)
   const batch2 = [
     ...batch1,
-    { id: 'r7', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:04:00+09:00' },
-    { id: 'r8', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:05:00+09:00' },
+    { id: 'r_p1', q: qIds0201[0], u: 'fe-a-0201', ok: true, at: '2026-12-28T10:20:00+09:00' },
+    { id: 'r_p2', q: qIds0201[1], u: 'fe-a-0201', ok: true, at: '2026-12-28T10:21:00+09:00' },
   ];
   storage.setItem(QUIZ_LOG_KEY, JSON.stringify(batch2));
   await syncAndBridgeQuizResults(store, samplePack, { storage, todayKey: '2026-12-28' });
@@ -1033,18 +1091,26 @@ test('Regression: fe-a-0201 display score matches exact unit question IDs (16,15
     quizAttempts: attempts2,
     pack: samplePack,
   });
-  assert.equal(score2?.label, '正解 2/3');
+  assert.equal(score2?.label, '正解 2/10');
 
-  // 3) Failing Cycle 1 + immediately passing Cycle 2 (3/3) in a SINGLE sync batch passes unit & unlocks 定着
+  // 3) Failing Cycle 1 + immediately passing Cycle 2 (10/10) in a SINGLE sync batch passes unit & unlocks 定着
   const { store: storeSingle, storage: storageSingle } = createMemoryStore();
   await storeSingle.init();
   const singleBatchRetry = [
-    { id: 'sb1', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:00:00+09:00' },
-    { id: 'sb2', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:01:00+09:00' },
-    { id: 'sb3', q: 'fe-site:160', u: 'fe-a-0201', ok: false, at: '2026-12-28T11:02:00+09:00' },
-    { id: 'sb4', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:03:00+09:00' },
-    { id: 'sb5', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:04:00+09:00' },
-    { id: 'sb6', q: 'fe-site:160', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:05:00+09:00' },
+    ...qIds0201.map((qId, idx) => ({
+      id: `sb_f_${idx + 1}`,
+      q: qId,
+      u: 'fe-a-0201',
+      ok: idx < 7,
+      at: `2026-12-28T11:${String(idx).padStart(2, '0')}:00+09:00`,
+    })),
+    ...qIds0201.map((qId, idx) => ({
+      id: `sb_p_${idx + 1}`,
+      q: qId,
+      u: 'fe-a-0201',
+      ok: true,
+      at: `2026-12-28T11:${String(20 + idx).padStart(2, '0')}:00+09:00`,
+    })),
   ];
   storageSingle.setItem(QUIZ_LOG_KEY, JSON.stringify(singleBatchRetry));
   await syncAndBridgeQuizResults(storeSingle, samplePack, {
@@ -1061,7 +1127,7 @@ test('Regression: fe-a-0201 display score matches exact unit question IDs (16,15
     quizAttempts: await storeSingle.list('quizAttempts'),
     pack: samplePack,
   });
-  assert.equal(scorePassed?.label, '正解 3/3');
+  assert.equal(scorePassed?.label, '正解 10/10');
 });
 
 test('Regression: all 55 pack units match fe-exam-site/quiz.html ?unit= Q_UNIT_MAP pool', (t) => {
