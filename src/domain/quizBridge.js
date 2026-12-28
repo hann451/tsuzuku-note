@@ -144,7 +144,7 @@ export async function applyQuizResultsToUnitProgress(
 
   const byUnit = new Map();
   for (const att of newAttempts) {
-    const uid = resolveAttemptUnitId(att, { pack, qUnitMap }) || att.u;
+    const uid = resolveAttemptUnitId(att, { pack, qUnitMap });
     if (!uid || (validUnitIds.size > 0 && !validUnitIds.has(uid))) continue;
     if (!byUnit.has(uid)) byUnit.set(uid, []);
     byUnit.get(uid).push(att);

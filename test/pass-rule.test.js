@@ -8,6 +8,7 @@ import { formatLocalISO } from '../src/domain/daykey.js';
 import { computePassReadiness } from '../src/domain/estimate.js';
 import {
   computeUnitCoverage,
+  computeUnitDisplayScore,
   evaluateUnitCoverage,
   getUnitQuestionIds,
   isNoQuizUnit,
@@ -20,7 +21,7 @@ import {
   computeStudyPhase,
   computeTodayOneMove,
 } from '../src/domain/phase.js';
-import { FE_SITE_Q_UNIT_MAP, QUIZ_LOG_KEY } from '../src/domain/quiz.js';
+import { computeQuizStatsByUnit, FE_SITE_Q_UNIT_MAP, QUIZ_LOG_KEY } from '../src/domain/quiz.js';
 import {
   applyQuizResultsToUnitProgress,
   syncAndBridgeQuizResults,
@@ -973,4 +974,118 @@ test('P2: map manual status options disable reviewing/mastered for unpassed unit
       ['mastered', false],
     ]
   );
+});
+
+test('Regression: fe-a-0201 display score matches exact unit question IDs (16,159,160), never contradicts 0/3 coverage, and passes on same-batch retry', async () => {
+  const { store, storage } = createMemoryStore();
+  await store.init();
+
+  assert.deepEqual(getUnitQuestionIds('fe-a-0201', { pack: samplePack }), [
+    'fe-site:16',
+    'fe-site:159',
+    'fe-site:160',
+  ]);
+
+  // 1) Cycle 1 fails (2/3) + unrelated questions tagged with u='fe-a-0201' (fe-site:14 -> fe-a-0202, fe-site:999 -> unmapped)
+  const batch1 = [
+    { id: 'r1', q: 'fe-site:14', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'r2', q: 'fe-site:15', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:30+09:00' },
+    { id: 'r3', q: 'fe-site:999', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:00:45+09:00' },
+    { id: 'r4', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'r5', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:02:00+09:00' },
+    { id: 'r6', q: 'fe-site:160', u: 'fe-a-0201', ok: false, at: '2026-12-28T10:03:00+09:00' },
+  ];
+  storage.setItem(QUIZ_LOG_KEY, JSON.stringify(batch1));
+  await syncAndBridgeQuizResults(store, samplePack, { storage, todayKey: '2026-12-28' });
+
+  const attempts1 = await store.list('quizAttempts');
+  const up1 = await store.get('unitProgress', 'fe-sample:fe-a-0201');
+  assert.equal(isUnitPassed(up1), false);
+  const cov1 = computeUnitCoverage('fe-a-0201', attempts1, {
+    pack: samplePack,
+    cycleStartedAt: up1.passCycle?.startedAt || null,
+  });
+  assert.equal(cov1.total, 3);
+  assert.equal(cov1.answered, 0);
+  // Display score must NOT contradict 0/3 coverage with "正解 4/5" or "正解 2/3"
+  const score1 = computeUnitDisplayScore('fe-a-0201', {
+    progress: up1,
+    quizAttempts: attempts1,
+    quizStats: computeQuizStatsByUnit(attempts1, { pack: samplePack }).get('fe-a-0201'),
+    pack: samplePack,
+  });
+  assert.equal(score1, null);
+  // Unmapped fe-site:999 must not leak into computeQuizStatsByUnit for fe-a-0201
+  assert.equal(computeQuizStatsByUnit(attempts1, { pack: samplePack }).get('fe-a-0201').total, 3);
+
+  // 2) Partial Cycle 2 progress (2/3 answered, 2 correct) -> display score matches coverage (正解 2/3)
+  const batch2 = [
+    ...batch1,
+    { id: 'r7', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:04:00+09:00' },
+    { id: 'r8', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T10:05:00+09:00' },
+  ];
+  storage.setItem(QUIZ_LOG_KEY, JSON.stringify(batch2));
+  await syncAndBridgeQuizResults(store, samplePack, { storage, todayKey: '2026-12-28' });
+  const attempts2 = await store.list('quizAttempts');
+  const up2 = await store.get('unitProgress', 'fe-sample:fe-a-0201');
+  const score2 = computeUnitDisplayScore('fe-a-0201', {
+    progress: up2,
+    quizAttempts: attempts2,
+    pack: samplePack,
+  });
+  assert.equal(score2?.label, '正解 2/3');
+
+  // 3) Failing Cycle 1 + immediately passing Cycle 2 (3/3) in a SINGLE sync batch passes unit & unlocks 定着
+  const { store: storeSingle, storage: storageSingle } = createMemoryStore();
+  await storeSingle.init();
+  const singleBatchRetry = [
+    { id: 'sb1', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:00:00+09:00' },
+    { id: 'sb2', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:01:00+09:00' },
+    { id: 'sb3', q: 'fe-site:160', u: 'fe-a-0201', ok: false, at: '2026-12-28T11:02:00+09:00' },
+    { id: 'sb4', q: 'fe-site:16', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:03:00+09:00' },
+    { id: 'sb5', q: 'fe-site:159', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:04:00+09:00' },
+    { id: 'sb6', q: 'fe-site:160', u: 'fe-a-0201', ok: true, at: '2026-12-28T11:05:00+09:00' },
+  ];
+  storageSingle.setItem(QUIZ_LOG_KEY, JSON.stringify(singleBatchRetry));
+  await syncAndBridgeQuizResults(storeSingle, samplePack, {
+    storage: storageSingle,
+    todayKey: '2026-12-28',
+  });
+  const upPassed = await storeSingle.get('unitProgress', 'fe-sample:fe-a-0201');
+  assert.equal(isUnitPassed(upPassed), true);
+  assert.equal(upPassed.status, 'reviewing');
+  const masteredOpt = getManualStatusOptions(upPassed).find((o) => o.value === 'mastered');
+  assert.equal(masteredOpt.disabled, false);
+  const scorePassed = computeUnitDisplayScore('fe-a-0201', {
+    progress: upPassed,
+    quizAttempts: await storeSingle.list('quizAttempts'),
+    pack: samplePack,
+  });
+  assert.equal(scorePassed?.label, '正解 3/3');
+});
+
+test('Regression: all 55 pack units match fe-exam-site/quiz.html ?unit= Q_UNIT_MAP pool', (t) => {
+  const siteDir = path.resolve(rootDir, '../fe-exam-site');
+  const quizHtmlPath = path.join(siteDir, 'quiz.html');
+  const qMapPath = path.join(siteDir, 'q-unit-map.js');
+  if (!fs.existsSync(quizHtmlPath) || !fs.existsSync(qMapPath)) {
+    t.skip('sibling fe-exam-site repo not present');
+    return;
+  }
+  const quizHtml = fs.readFileSync(quizHtmlPath, 'utf8');
+  const bank = JSON.parse(quizHtml.match(/const\s+BANK\s*=\s*(\[[\s\S]*?\]);/)[1]);
+  const qCtx = {};
+  vm.runInNewContext(`${fs.readFileSync(qMapPath, 'utf8')}\nthis.Q_UNIT_MAP = Q_UNIT_MAP;`, qCtx);
+  const qUnitMap = qCtx.Q_UNIT_MAP;
+
+  assert.equal(samplePack.units.length, 55);
+  for (const u of samplePack.units) {
+    const noteIds = getUnitQuestionIds(u.id, { pack: samplePack });
+    const siteIds = bank
+      .filter((q) => qUnitMap[q.id] === u.id)
+      .map((q) => `fe-site:${q.id}`)
+      .sort((a, b) => Number(a.split(':')[1]) - Number(b.split(':')[1]));
+    assert.deepEqual(siteIds, noteIds, `Unit ${u.id} (${u.title}) pool mismatch`);
+    assert.ok(siteIds.length >= 1, `Unit ${u.id} has 0 questions`);
+  }
 });

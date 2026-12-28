@@ -132,7 +132,7 @@ export function resolveAttemptUnitId(att, { pack = null, qUnitMap = FE_SITE_Q_UN
   const m = /^fe-site:(\d+)$/.exec(att.q);
   if (m && qUnitMap) {
     const mapped = qUnitMap[Number(m[1])];
-    if (mapped) return mapped;
+    return mapped || null;
   }
   return att.u || null;
 }
@@ -525,7 +525,8 @@ export function computeQuizStatsByUnit(
   const byUnit = new Map();
 
   for (const att of active) {
-    const resolvedUnit = resolveAttemptUnitId(att, { pack, qUnitMap }) || att.u;
+    const resolvedUnit = resolveAttemptUnitId(att, { pack, qUnitMap });
+    if (!resolvedUnit) continue;
     if (!byUnit.has(resolvedUnit)) byUnit.set(resolvedUnit, []);
     byUnit.get(resolvedUnit).push(att);
   }

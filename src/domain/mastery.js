@@ -106,6 +106,7 @@ export function computeUnitCoverage(
       allAnswered: false,
       remainingIds: [],
       questionIds: [],
+      completedAt: null,
     };
   }
 
@@ -146,8 +147,17 @@ export function computeUnitCoverage(
   }
 
   let correct = 0;
+  let completedAt = null;
+  let completedMs = -Infinity;
   for (const att of firstByQ.values()) {
     if (att.ok === true) correct += 1;
+    if (att.at) {
+      const ms = Date.parse(att.at);
+      if (Number.isFinite(ms) && ms > completedMs) {
+        completedMs = ms;
+        completedAt = att.at;
+      }
+    }
   }
   const answered = firstByQ.size;
   const remainingIds = questionIds.filter((qId) => !firstByQ.has(qId));
@@ -163,6 +173,82 @@ export function computeUnitCoverage(
     allAnswered,
     remainingIds,
     questionIds,
+    completedAt: allAnswered ? completedAt : null,
+  };
+}
+
+/**
+ * Compute unified per-unit score label using the exact unit question IDs (`getUnitQuestionIds`)
+ * so Map row/detail score (`正解 C/N`) never contradicts pass coverage (`全N問中K問正解...`).
+ * - Unpassed units: uses current pass-cycle coverage (`computeUnitCoverage`); returns null when 0 answered in cycle.
+ * - Passed units: counts latest result per exact unit question ID (`unitQuestionIds`).
+ * - No-quiz units (empty `unitQuestionIds`): falls back to `quizStats` when available.
+ */
+export function computeUnitDisplayScore(
+  unitId,
+  { progress = null, quizAttempts = [], quizStats = null, pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP } = {}
+) {
+  if (!unitId) return null;
+  const unitQuestionIds = getUnitQuestionIds(unitId, { pack, qUnitMap });
+  if (unitQuestionIds.length === 0) {
+    if (quizStats && quizStats.total > 0) {
+      return {
+        correct: quizStats.correct,
+        total: quizStats.total,
+        answered: quizStats.total,
+        label: `正解 ${quizStats.correct}/${quizStats.total}`,
+        source: 'legacy_stats',
+      };
+    }
+    return null;
+  }
+
+  if (!isUnitPassed(progress)) {
+    const cov = computeUnitCoverage(unitId, quizAttempts, {
+      pack,
+      qUnitMap,
+      cycleStartedAt: progress?.passCycle?.startedAt || null,
+    });
+    if (cov.answered <= 0) return null;
+    return {
+      correct: cov.correct,
+      total: cov.total,
+      answered: cov.answered,
+      label: `正解 ${cov.correct}/${cov.total}`,
+      source: 'coverage',
+    };
+  }
+
+  const questionSet = new Set(unitQuestionIds);
+  const matching = [];
+  for (const att of quizAttempts || []) {
+    if (!att || att.deletedAt || !att.q || att.syllabus === 'old-only') continue;
+    const resolvedUnit = resolveAttemptUnitId(att, { pack, qUnitMap });
+    if (resolvedUnit !== unitId) continue;
+    if (!questionSet.has(att.q)) continue;
+    matching.push(att);
+  }
+  matching.sort((a, b) => {
+    const ta = a.at && Number.isFinite(Date.parse(a.at)) ? Date.parse(a.at) : -1;
+    const tb = b.at && Number.isFinite(Date.parse(b.at)) ? Date.parse(b.at) : -1;
+    if (ta !== tb) return ta - tb;
+    return String(a.id || '').localeCompare(String(b.id || ''));
+  });
+  const latestByQ = new Map();
+  for (const att of matching) {
+    latestByQ.set(att.q, att);
+  }
+  if (latestByQ.size === 0) return null;
+  let correct = 0;
+  for (const att of latestByQ.values()) {
+    if (att.ok === true) correct += 1;
+  }
+  return {
+    correct,
+    total: unitQuestionIds.length,
+    answered: latestByQ.size,
+    label: `正解 ${correct}/${unitQuestionIds.length}`,
+    source: 'unit_questions',
   };
 }
 
@@ -270,86 +356,135 @@ export function evaluateUnitCoverage(
 ) {
   if (!todayKey) throw new Error('todayKey is required');
   const prev = currentProgress || {};
-  const cycleStartedAt = prev.passCycle?.startedAt || null;
-  const cov = computeUnitCoverage(unitId, quizAttempts, {
-    pack,
-    qUnitMap,
-    cycleStartedAt,
-  });
-  const coverageSummary = {
-    total: cov.total,
-    answered: cov.answered,
-    correct: cov.correct,
-    ratio: cov.ratio,
-  };
+  let workingProgress = prev;
+  let lastFailed = null;
+  const MAX_CYCLE_STEPS = 50;
 
-  if (cov.total === 0) {
-    return {
-      status: prev.status || 'untouched',
-      passed: false,
-      passedAt: prev.passedAt || null,
-      revisit: false,
-      failStreak: Number(prev.failStreak) || 0,
-      mandatoryNextDayReview: false,
-      returnToVisual: false,
-      retryDifferentQuestions: false,
-      advancePastUnit: false,
-      passSource: null,
-      passCycle: prev.passCycle || { startedAt: null },
-      coverage: coverageSummary,
-      review: prev.review || null,
-      outcome: 'no_quiz',
-    };
-  }
-
-  if (!cov.allAnswered) {
-    return {
-      status: cov.answered > 0 ? 'learning' : prev.status || 'untouched',
-      passed: false,
-      passedAt: prev.passedAt || null,
-      revisit: Boolean(prev.revisit),
-      failStreak: Number(prev.failStreak) || 0,
-      mandatoryNextDayReview: false,
-      returnToVisual: false,
-      retryDifferentQuestions: false,
-      advancePastUnit: false,
-      passSource: prev.passSource || null,
-      passCycle: prev.passCycle || { startedAt: null },
-      coverage: coverageSummary,
-      review: prev.review || null,
-      outcome: 'partial',
-    };
-  }
-
-  const batchEval = evaluateUnitQuizBatch(prev, {
-    correct: cov.correct,
-    total: cov.total,
-    todayKey,
-  });
-
-  if (batchEval.outcome === 'passed') {
-    return {
-      ...batchEval,
-      passSource: 'quiz_coverage',
-      passCycle: prev.passCycle || { startedAt: null },
-      coverage: coverageSummary,
-    };
-  }
-
-  // Failed cycle: advance passCycle.startedAt so the next attempt starts clean
-  const nextCycleStart = nowIso || formatLocalISO(new Date());
-  return {
-    ...batchEval,
-    passSource: null,
-    passCycle: { startedAt: nextCycleStart },
-    coverage: {
+  for (let step = 0; step < MAX_CYCLE_STEPS; step += 1) {
+    const cycleStartedAt = workingProgress.passCycle?.startedAt || null;
+    const cov = computeUnitCoverage(unitId, quizAttempts, {
+      pack,
+      qUnitMap,
+      cycleStartedAt,
+    });
+    const coverageSummary = {
       total: cov.total,
-      answered: 0,
-      correct: 0,
-      ratio: 0,
-    },
-    failedCycleCoverage: coverageSummary,
-  };
+      answered: cov.answered,
+      correct: cov.correct,
+      ratio: cov.ratio,
+    };
+
+    if (cov.total === 0) {
+      return {
+        status: workingProgress.status || 'untouched',
+        passed: false,
+        passedAt: workingProgress.passedAt || null,
+        revisit: false,
+        failStreak: Number(workingProgress.failStreak) || 0,
+        mandatoryNextDayReview: false,
+        returnToVisual: false,
+        retryDifferentQuestions: false,
+        advancePastUnit: false,
+        passSource: null,
+        passCycle: workingProgress.passCycle || { startedAt: null },
+        coverage: coverageSummary,
+        review: workingProgress.review || null,
+        outcome: 'no_quiz',
+      };
+    }
+
+    if (!cov.allAnswered) {
+      if (lastFailed) {
+        return {
+          ...lastFailed,
+          passCycle: { startedAt: cycleStartedAt },
+          coverage: coverageSummary,
+        };
+      }
+      return {
+        status: cov.answered > 0 ? 'learning' : workingProgress.status || 'untouched',
+        passed: false,
+        passedAt: workingProgress.passedAt || null,
+        revisit: Boolean(workingProgress.revisit),
+        failStreak: Number(workingProgress.failStreak) || 0,
+        mandatoryNextDayReview: false,
+        returnToVisual: false,
+        retryDifferentQuestions: false,
+        advancePastUnit: false,
+        passSource: workingProgress.passSource || null,
+        passCycle: workingProgress.passCycle || { startedAt: null },
+        coverage: coverageSummary,
+        review: workingProgress.review || null,
+        outcome: 'partial',
+      };
+    }
+
+    const batchEval = evaluateUnitQuizBatch(workingProgress, {
+      correct: cov.correct,
+      total: cov.total,
+      todayKey,
+    });
+
+    if (batchEval.outcome === 'passed') {
+      return {
+        ...batchEval,
+        passSource: 'quiz_coverage',
+        passCycle: workingProgress.passCycle || { startedAt: null },
+        coverage: coverageSummary,
+      };
+    }
+
+    // Failed cycle: advance passCycle.startedAt to the exact timestamp that completed the failed cycle
+    // so subsequent retry attempts made in the same session are evaluated in the next cycle instead of discarded.
+    const nextCycleStart = cov.completedAt || nowIso || formatLocalISO(new Date());
+    const failedRes = {
+      ...batchEval,
+      passSource: null,
+      passCycle: { startedAt: nextCycleStart },
+      coverage: {
+        total: cov.total,
+        answered: 0,
+        correct: 0,
+        ratio: 0,
+      },
+      failedCycleCoverage: coverageSummary,
+    };
+
+    const prevMs =
+      cycleStartedAt && Number.isFinite(Date.parse(cycleStartedAt))
+        ? Date.parse(cycleStartedAt)
+        : -Infinity;
+    const nextMs =
+      nextCycleStart && Number.isFinite(Date.parse(nextCycleStart))
+        ? Date.parse(nextCycleStart)
+        : -Infinity;
+
+    if (!cov.completedAt || nextMs <= prevMs) {
+      return failedRes;
+    }
+
+    const nextCov = computeUnitCoverage(unitId, quizAttempts, {
+      pack,
+      qUnitMap,
+      cycleStartedAt: nextCycleStart,
+    });
+    if (nextCov.answered <= 0) {
+      return failedRes;
+    }
+
+    lastFailed = failedRes;
+    workingProgress = {
+      ...workingProgress,
+      status: failedRes.status,
+      passed: false,
+      revisit: failedRes.revisit,
+      failStreak: failedRes.failStreak,
+      review: failedRes.review,
+      passCycle: failedRes.passCycle,
+    };
+  }
+
+  return lastFailed;
 }
 
 /**
@@ -442,14 +577,6 @@ export function normalizeUnitPassStates({
       if (!u || isNoQuizUnit(u, { pack, qUnitMap })) continue;
       const cur = workingByUnit.get(u.id) || null;
       if (isUnitPassed(cur)) continue;
-
-      const cycleStartedAt = cur?.passCycle?.startedAt || null;
-      const cov = computeUnitCoverage(u.id, quizAttempts, {
-        pack,
-        qUnitMap,
-        cycleStartedAt,
-      });
-      if (!cov.allAnswered || cov.correct < cov.requiredCorrect) continue;
 
       const ev = evaluateUnitCoverage(cur, {
         unitId: u.id,

@@ -20,12 +20,18 @@ import {
   resolveVisualHrefForUnit,
   resolveWrongQuizRetries,
 } from '../../domain/quiz.js';
-import { computeUnitCoverage, isNoQuizUnit, isUnitPassed } from '../../domain/mastery.js';
+import {
+  computeUnitCoverage,
+  computeUnitDisplayScore,
+  isNoQuizUnit,
+  isUnitPassed,
+} from '../../domain/mastery.js';
 import {
   shouldShowQuizImportBanner,
   tryImportQuizFromClipboardOrFallback,
 } from '../../domain/quizBridge.js';
 import { computeReviewQueue, REVIEW_INTERVALS } from '../../domain/review.js';
+import { buildSessionUnitQuizHref } from '../../domain/session.js';
 import { pickNextAction } from '../../domain/today.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createUnitStatusIcon } from '../icon.js';
@@ -73,6 +79,8 @@ function buildUnitRowElement({
   unit,
   progress,
   quizStats = null,
+  quizAttempts = [],
+  pack = null,
   inReviewQueue = false,
   todayKey,
   dayStartHour,
@@ -109,10 +117,16 @@ function buildUnitRowElement({
   titleEl.textContent = unit.title;
   textWrap.appendChild(titleEl);
 
-  // Max 3 elements: 状態 · 正解 4/5 · 3日前
+  // Max 3 elements: 状態 · 正解 2/3 · 3日前 (unified exact unit-question population)
   const subParts = [statusLabel];
-  if (quizStats && quizStats.total > 0) {
-    subParts.push(`正解 ${quizStats.correct}/${quizStats.total}`);
+  const displayScore = computeUnitDisplayScore(unit.id, {
+    progress,
+    quizAttempts,
+    quizStats,
+    pack,
+  });
+  if (displayScore) {
+    subParts.push(displayScore.label);
   }
   const lastWhen = formatLastStudied(progress?.lastStudiedAt, todayKey, dayStartHour);
   if (lastWhen) {
@@ -188,10 +202,17 @@ function createUnitDetailContent({
   const currentStatus = progress?.status || 'untouched';
   const statusLabel = t(`detail.unitStatus.${currentStatus}`);
 
-  // Block 1: Single factual status line (omit missing values)
+  const currentQuizAttempts = store.snapshot().quizAttempts || [];
+  // Block 1: Single factual status line (omit missing values; unified exact unit-question population)
   const lineParts = [statusLabel];
-  if (quizStats && quizStats.total > 0) {
-    lineParts.push(`正解 ${quizStats.correct}/${quizStats.total}`);
+  const displayScore = computeUnitDisplayScore(unit.id, {
+    progress,
+    quizAttempts: currentQuizAttempts,
+    quizStats,
+    pack,
+  });
+  if (displayScore) {
+    lineParts.push(displayScore.label);
   }
   const wrongCount = quizStats?.unresolvedWrongIds?.length || 0;
   if (wrongCount > 0) {
@@ -218,7 +239,7 @@ function createUnitDetailContent({
 
   // Swarm #5: Honest pass criteria wording ("全N問中K問正解で通過") for unpassed units
   if (!isNoQuizUnit(unit, { pack }) && !isUnitPassed(progress)) {
-    const cov = computeUnitCoverage(unit.id, store.snapshot().quizAttempts || [], {
+    const cov = computeUnitCoverage(unit.id, currentQuizAttempts, {
       pack,
       cycleStartedAt: progress?.passCycle?.startedAt || null,
     });
@@ -291,19 +312,37 @@ function createUnitDetailContent({
       }
     }
     if (!addedWrongRetry) {
-      const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
-      if (quizBase) {
-        try {
-          const qu = new URL(quizBase);
-          qu.searchParams.set('unit', unit.id);
-          qu.searchParams.set('n', '5');
-          qu.searchParams.set('from', 'note');
-          if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
-            qu.searchParams.set('back', window.location.href);
+      const backUrl =
+        typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)
+          ? window.location.href
+          : null;
+      if (!isUnitPassed(progress)) {
+        const unitQuiz = buildSessionUnitQuizHref({
+          quizBase: effectiveLinks.quizBase,
+          unitId: unit.id,
+          unitProgress: progress,
+          quizAttempts: currentQuizAttempts,
+          pack,
+          backUrl,
+        });
+        if (unitQuiz.href) {
+          actionLinks.push({ type: 'quiz', label: '解く（クイズ）', href: unitQuiz.href });
+        }
+      } else {
+        const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
+        if (quizBase) {
+          try {
+            const qu = new URL(quizBase);
+            qu.searchParams.set('unit', unit.id);
+            qu.searchParams.set('n', '5');
+            qu.searchParams.set('from', 'note');
+            if (backUrl) {
+              qu.searchParams.set('back', backUrl);
+            }
+            actionLinks.push({ type: 'quiz', label: '解く（クイズ）', href: qu.href });
+          } catch {
+            // ignore
           }
-          actionLinks.push({ type: 'quiz', label: '解く（クイズ）', href: qu.href });
-        } catch {
-          // ignore
         }
       }
     }
@@ -856,6 +895,8 @@ export function renderMapScreen(
           unit,
           progress: progressByUnit.get(unit.id) || null,
           quizStats: quizStatsByUnit.get(unit.id) || null,
+          quizAttempts,
+          pack,
           inReviewQueue: reviewQueueSet.has(unit.id),
           todayKey,
           dayStartHour,
