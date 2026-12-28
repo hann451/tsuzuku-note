@@ -470,7 +470,8 @@ export async function saveSessionReflection({
  * Select the ordered `fe-site:N` question IDs to launch in a unit session's quiz link.
  * - When `activeQuestionIds` is supplied (e.g., consolidate weak-unit retry or Subject B 1-question step),
  *   uses those exact valid unit question IDs in order so step completion and launched questions match 1:1.
- * - Otherwise falls back to cumulative coverage remaining questions (up to `limit`, default 5).
+ * - Otherwise returns all remaining questions (or all unit questions if already covered) without a 5-question cap,
+ *   unless an explicit positive integer `limit` is passed.
  */
 export function selectSessionUnitQuizQuestionIds({
   unitId,
@@ -479,7 +480,7 @@ export function selectSessionUnitQuizQuestionIds({
   quizAttempts = [],
   pack = null,
   qUnitMap = FE_SITE_Q_UNIT_MAP,
-  limit = 5,
+  limit = null,
 } = {}) {
   if (!unitId) return [];
   const unitQuestionIds = getUnitQuestionIds(unitId, { pack, qUnitMap });
@@ -504,7 +505,7 @@ export function selectSessionUnitQuizQuestionIds({
     cycleStartedAt: unitProgress?.passCycle?.startedAt || null,
   });
   const remainingAll = cov.remainingIds.length > 0 ? cov.remainingIds : cov.questionIds;
-  return remainingAll.slice(0, limit);
+  return Number.isInteger(limit) && limit > 0 ? remainingAll.slice(0, limit) : remainingAll.slice();
 }
 
 /**

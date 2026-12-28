@@ -874,7 +874,7 @@ function buildQuizCoverageStep(unit, up, quizAttempts, { pack, qUnitMap, isMinLi
     cycleStartedAt: up?.passCycle?.startedAt || null,
   });
   const remainingAll = cov.remainingIds.length > 0 ? cov.remainingIds : cov.questionIds;
-  const questionIds = remainingAll.slice(0, 5);
+  const questionIds = remainingAll.slice();
   const remaining = remainingAll.length;
   return {
     id: `quiz-${unit.id}`,

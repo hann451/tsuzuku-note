@@ -1159,3 +1159,33 @@ test('Re-audit P2: Subject B day label ("1問解く") matches actual 1-question 
   assert.equal(consSubB.questionIds.length, 1);
   assert.ok(consSubB.label.endsWith('を1問'));
 });
+
+test('Unit quiz transition sends ALL unit questions without a 5-question cap', () => {
+  const todayKey = '2026-12-28';
+  const examDate = '2027-03-01';
+
+  // fe-a-0101 has >5 questions; buildSessionUnitQuizHref & computeTodayOneMove must include all of them
+  const builtAll = buildSessionUnitQuizHref({
+    quizBase: samplePack.defaultLinks.quizBase,
+    unitId: 'fe-a-0101',
+    pack: samplePack,
+  });
+  assert.ok(builtAll.questionNumbers.length > 5, `expected >5 questions for fe-a-0101, got ${builtAll.questionNumbers.length}`);
+  const parsedUrl = new URL(builtAll.href);
+  assert.equal(parsedUrl.searchParams.get('unit'), 'fe-a-0101');
+  assert.equal(parsedUrl.searchParams.get('ids').split(',').length, builtAll.questionNumbers.length);
+
+  const move = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: [],
+    quizAttempts: [],
+    sessions: [],
+    dayLogs: [],
+    settings: { examDate },
+    todayKey,
+  });
+  const quizStep = move.steps.find((s) => s.kind === 'quiz' && s.unitId === 'fe-a-0101');
+  assert.ok(quizStep, 'expected quiz step for fe-a-0101');
+  assert.equal(quizStep.questionIds.length, builtAll.questionNumbers.length);
+  assert.equal(quizStep.remaining, builtAll.questionNumbers.length);
+});
