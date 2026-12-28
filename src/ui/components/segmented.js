@@ -29,18 +29,29 @@ export function createSegmented({ options = [], value = null, ariaLabel = '', on
     btn.dataset.value = String(opt.value);
     btn.textContent = opt.label;
     const active = opt.value === current;
+    const isDisabled = Boolean(opt.disabled);
+    btn.disabled = isDisabled;
+    if (isDisabled) btn.setAttribute('aria-disabled', 'true');
     btn.classList.toggle('is-selected', active);
     btn.setAttribute('aria-selected', active ? 'true' : 'false');
-    btn.tabIndex = active ? 0 : -1;
+    btn.tabIndex = active && !isDisabled ? 0 : -1;
 
-    btn.addEventListener('click', () => select(opt.value, true));
+    btn.addEventListener('click', () => {
+      if (btn.disabled) return;
+      select(opt.value, true);
+    });
     btn.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
         e.preventDefault();
         const delta = e.key === 'ArrowRight' ? 1 : -1;
-        const nextIdx = (idx + delta + options.length) % options.length;
-        select(options[nextIdx].value, true);
-        buttons[nextIdx].focus();
+        for (let step = 1; step <= options.length; step += 1) {
+          const nextIdx = (idx + delta * step + options.length) % options.length;
+          if (!buttons[nextIdx].disabled) {
+            select(options[nextIdx].value, true);
+            buttons[nextIdx].focus();
+            break;
+          }
+        }
       }
     });
 

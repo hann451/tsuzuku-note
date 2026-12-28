@@ -270,6 +270,7 @@ export const strings = {
     bulkLinkA: '1回分（60問）をまとめて記録する',
     bulkLinkB: '1回分（20問）をまとめて記録する',
     partLink: '部ごと（{questions}問）で記録する',
+    secondaryHint: '2回目は公開問題の抜粋（科目A20問・科目B6問）でも記録できます',
   },
   keypoints: {
     title: '試験前日の要点（{count}単元）',
@@ -359,6 +360,7 @@ export const strings = {
     startUnit: 'この単元で始める',
     statusUpdated: '状態を「{status}」に変更しました',
     manualStatusNote: '手で変えても「通過」にはなりません',
+    manualStatusNoteUnpassed: '未通過の単元は「復習中」「定着」を選べません（クイズで通過すると自動で変わります）',
     noQuizNote: '問題がないため、通過の判定には数えません',
     filterAll: 'すべて',
     filterWrong: '間違えた単元',

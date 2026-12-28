@@ -16,7 +16,11 @@
   },
   "officialResources": {
     "publicExamUrl": "https://www.ipa.go.jp/shiken/syllabus/henkou/2022/20221226.html",
-    "label": "IPA公開問題（サンプル問題セット）"
+    "label": "IPA公開問題（サンプル問題セット）",
+    "secondary": {
+      "label": "IPA公開問題（令和7年度・抜粋）",
+      "url": "https://www.ipa.go.jp/shiken/mondai-kaiotu/sg_fe/koukai/2025r07.html"
+    }
   },
   "quizSources": {
     "fe-site": {

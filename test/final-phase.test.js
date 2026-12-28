@@ -35,7 +35,7 @@ import {
   shouldShowQuizImportBanner,
   tryImportQuizFromClipboardOrFallback,
 } from '../src/domain/quizBridge.js';
-import { saveSessionReflection } from '../src/domain/session.js';
+import { buildSessionUnitQuizHref, saveSessionReflection } from '../src/domain/session.js';
 import { t } from '../src/i18n/ja.js';
 import { parseRoute } from '../src/router.js';
 import { createLocalAdapter, keyFor } from '../src/store/adapters/local.js';
@@ -368,10 +368,18 @@ test('TD-04: chunked Subject A (3x20q) + bulk Subject A (60q) + chunked Subject 
   assert.equal(readiness.message, ALL_READY_COPY);
 });
 
-test('P0-3: officialResources URL is confirmed IPA https URL, settings overrides pack, and validateMockResult enforces bounds', () => {
+test('P0-3: officialResources URL is confirmed IPA https URL (with secondary excerpt), settings overrides pack, and validateMockResult enforces bounds', () => {
   const res = resolveOfficialExamResource({ settings: {}, pack: samplePack });
   assert.equal(res.url, 'https://www.ipa.go.jp/shiken/syllabus/henkou/2022/20221226.html');
   assert.equal(res.label, 'IPA公開問題（サンプル問題セット）');
+  assert.deepEqual(res.secondary, {
+    url: 'https://www.ipa.go.jp/shiken/mondai-kaiotu/sg_fe/koukai/2025r07.html',
+    label: 'IPA公開問題（令和7年度・抜粋）',
+  });
+  assert.equal(
+    t('mock.secondaryHint'),
+    '2回目は公開問題の抜粋（科目A20問・科目B6問）でも記録できます'
+  );
 
   // settings.links.officialExamUrl takes priority (https only)
   const overridden = resolveOfficialExamResource({
@@ -380,12 +388,24 @@ test('P0-3: officialResources URL is confirmed IPA https URL, settings overrides
   });
   assert.equal(overridden.url, 'https://example.com/custom-mock');
 
-  // Non-https URLs rejected in settings fallback and validatePack
+  // Non-https URLs rejected in settings fallback, secondary runtime resolution, and validatePack
   const insecureFallback = resolveOfficialExamResource({
     settings: { links: { officialExamUrl: 'http://insecure.example/mock' } },
     pack: samplePack,
   });
   assert.equal(insecureFallback.url, 'https://www.ipa.go.jp/shiken/syllabus/henkou/2022/20221226.html');
+
+  const insecureSecondary = resolveOfficialExamResource({
+    settings: {},
+    pack: {
+      ...samplePack,
+      officialResources: {
+        ...samplePack.officialResources,
+        secondary: { label: '不正', url: 'http://insecure.example/r07.html' },
+      },
+    },
+  });
+  assert.equal(insecureSecondary.secondary, null);
 
   assert.throws(
     () =>
@@ -394,6 +414,28 @@ test('P0-3: officialResources URL is confirmed IPA https URL, settings overrides
         officialResources: { publicExamUrl: 'javascript:alert(1)' },
       }),
     /officialResources\.publicExamUrl/
+  );
+  assert.throws(
+    () =>
+      validatePack({
+        ...samplePack,
+        officialResources: {
+          publicExamUrl: 'https://www.ipa.go.jp/shiken/syllabus/henkou/2022/20221226.html',
+          secondary: { label: '不正', url: 'http://www.ipa.go.jp/insecure.html' },
+        },
+      }),
+    /officialResources\.secondary\.url/
+  );
+  assert.throws(
+    () =>
+      validatePack({
+        ...samplePack,
+        officialResources: {
+          publicExamUrl: 'https://www.ipa.go.jp/shiken/syllabus/henkou/2022/20221226.html',
+          secondary: { label: '不正', url: 'javascript:alert(1)' },
+        },
+      }),
+    /officialResources\.secondary\.url/
   );
 
   // validateMockResult constraints: 0 <= correct <= total <= 100, total > 0
@@ -939,4 +981,167 @@ test('Swarm #5: pass condition wording explicitly states required correct count 
   const cov = computeUnitCoverage('fe-a-0102', [], { pack: samplePack });
   assert.equal(cov.total, 3);
   assert.equal(cov.requiredCorrect, 3);
+});
+
+// ---------------------------------------------------------------------------
+// Re-audit P2: Consolidate weak-unit retry IDs match session quiz link on 8-question unit,
+//              and Subject B day label ("1問解く") matches actual 1-question quiz link
+// ---------------------------------------------------------------------------
+test('Re-audit P2: consolidate weak-unit retry passes wrong-first questionIds into session quiz URL so 8-question unit step completes', () => {
+  const todayKey = '2026-12-28';
+  const examDate = '2027-03-01';
+  const allPassed = samplePack.units.map((u) => ({
+    id: `fe-sample:${u.id}`,
+    packId: 'fe-sample',
+    unitId: u.id,
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-20',
+    lastStudiedAt: '2026-12-25T10:00:00+09:00',
+    review: { stage: 2, dueOn: '2027-01-10', source: 'quiz' },
+  }));
+
+  // fe-a-0602 has 8 questions: 33,34,35,36,37,39,40,41.
+  // Make the high-numbered questions #40 and #41 unresolved wrong (and #39 wrong once earlier) so weak retry picks #40,#41 first.
+  const priorAttempts = [
+    { id: 'w8_1', q: 'fe-site:40', u: 'fe-a-0602', ok: false, at: '2026-12-26T10:00:00+09:00' },
+    { id: 'w8_2', q: 'fe-site:40', u: 'fe-a-0602', ok: false, at: '2026-12-26T10:01:00+09:00' },
+    { id: 'w8_3', q: 'fe-site:41', u: 'fe-a-0602', ok: false, at: '2026-12-26T10:02:00+09:00' },
+  ];
+
+  const move = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: allPassed,
+    quizAttempts: priorAttempts,
+    settings: { examDate },
+    todayKey,
+  });
+  assert.equal(move.phase.phase, 'consolidate');
+  const weakStep = move.steps.find((s) => s.id === 'weak-fe-a-0602');
+  assert.ok(weakStep, 'must emit weak-fe-a-0602 step');
+  assert.deepEqual(weakStep.questionIds, [
+    'fe-site:40',
+    'fe-site:41',
+    'fe-site:33',
+    'fe-site:34',
+    'fe-site:35',
+  ]);
+
+  const action = resolveStepAction(weakStep);
+  assert.equal(action.type, 'start_unit');
+  assert.deepEqual(action.questionIds, weakStep.questionIds);
+
+  const built = buildSessionUnitQuizHref({
+    quizBase: samplePack.defaultLinks.quizBase,
+    unitId: action.unitId,
+    activeQuestionIds: action.questionIds,
+    unitProgress: allPassed.find((u) => u.unitId === 'fe-a-0602'),
+    quizAttempts: priorAttempts,
+    pack: samplePack,
+  });
+  assert.deepEqual(built.questionIds, weakStep.questionIds);
+  assert.deepEqual(built.questionNumbers, [40, 41, 33, 34, 35]);
+  const parsedUrl = new URL(built.href);
+  assert.equal(parsedUrl.searchParams.get('unit'), 'fe-a-0602');
+  assert.equal(parsedUrl.searchParams.get('ids'), '40,41,33,34,35');
+
+  // Answering the exact 5 launched questions today marks the weak retry step done
+  const middayIso = formatLocalISO(new Date(2026, 11, 28, 12, 0, 0));
+  const todaySolved = built.questionIds.map((qId, i) => ({
+    id: `w8_done_${i}`,
+    q: qId,
+    u: 'fe-a-0602',
+    ok: true,
+    at: middayIso,
+  }));
+  const afterMove = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: allPassed,
+    quizAttempts: [...priorAttempts, ...todaySolved],
+    dayLog: { id: todayKey, oneMovePlan: move.planToPersist },
+    settings: { examDate },
+    todayKey,
+  });
+  const afterWeak = afterMove.steps.find((s) => s.id === 'weak-fe-a-0602');
+  assert.equal(afterWeak.done, true);
+});
+
+test('Re-audit P2: Subject B day label ("1問解く") matches actual 1-question quiz link in both initial and consolidate phases', () => {
+  const todayKey = '2026-12-28';
+  const examDate = '2027-03-01';
+
+  // 3 passed Subject B units (SUBJECT_B_CADENCE_THRESHOLD=3) + 3 study days -> triggers Subject B day in initial phase
+  const orderedBUnits = samplePack.units
+    .filter((u) => u.subject === 'B')
+    .slice()
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const progressWithThreeB = orderedBUnits.slice(0, 3).map((u) => ({
+    id: `fe-sample:${u.id}`,
+    packId: 'fe-sample',
+    unitId: u.id,
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-25',
+    review: { stage: 2, dueOn: '2027-01-10', source: 'quiz' },
+  }));
+  const expectedNextB = orderedBUnits[3];
+  const threeStudyDays = ['2026-12-25', '2026-12-26', '2026-12-27'].map((dk, i) => ({
+    id: `s_subb_${i}`,
+    trackId: 'exam',
+    dayKey: dk,
+    startedAt: `${dk}T10:00:00+09:00`,
+    endedAt: `${dk}T10:15:00+09:00`,
+    pausedMs: 0,
+    deletedAt: null,
+  }));
+
+  const move = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: progressWithThreeB,
+    sessions: threeStudyDays,
+    settings: { examDate },
+    todayKey,
+  });
+  assert.equal(move.isSubjectBDay, true);
+  assert.equal(move.steps.length, 1);
+  const subBStep = move.steps[0];
+  assert.equal(subBStep.kind, 'subject_b');
+  assert.equal(subBStep.unitId, expectedNextB.id);
+  assert.equal(subBStep.questionIds.length, 1);
+  assert.equal(subBStep.label, `科目B『${expectedNextB.title}』を1問解く`);
+
+  const action = resolveStepAction(subBStep);
+  assert.equal(action.type, 'start_unit');
+  assert.deepEqual(action.questionIds, subBStep.questionIds);
+
+  const built = buildSessionUnitQuizHref({
+    quizBase: samplePack.defaultLinks.quizBase,
+    unitId: action.unitId,
+    activeQuestionIds: action.questionIds,
+    pack: samplePack,
+  });
+  assert.equal(built.questionNumbers.length, 1);
+  const parsedUrl = new URL(built.href);
+  assert.equal(parsedUrl.searchParams.get('ids').split(',').length, 1);
+
+  // Consolidate phase Subject B step also specifies 1 concrete question matching its label
+  const allPassed = samplePack.units.map((u) => ({
+    id: `fe-sample:${u.id}`,
+    packId: 'fe-sample',
+    unitId: u.id,
+    status: 'reviewing',
+    passed: true,
+    passedAt: '2026-12-20',
+    review: { stage: 2, dueOn: '2027-01-10', source: 'quiz' },
+  }));
+  const consMove = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: allPassed,
+    settings: { examDate },
+    todayKey,
+  });
+  const consSubB = consMove.steps.find((s) => s.kind === 'subject_b');
+  assert.ok(consSubB);
+  assert.equal(consSubB.questionIds.length, 1);
+  assert.ok(consSubB.label.endsWith('を1問'));
 });

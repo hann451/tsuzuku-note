@@ -362,16 +362,15 @@ function createUnitDetailContent({
 
   const statusSegWrap = document.createElement('div');
   statusSegWrap.style.marginTop = '8px';
+  const unitPassed = isUnitPassed(progress);
   const statusSeg = createSegmented({
     ariaLabel: t('detail.statusLabel'),
     value: currentStatus,
-    options: [
-      { value: 'untouched', label: t('detail.unitStatus.untouched') },
-      { value: 'learning', label: t('detail.unitStatus.learning') },
-      { value: 'reviewing', label: t('detail.unitStatus.reviewing') },
-      { value: 'mastered', label: t('detail.unitStatus.mastered') },
-    ],
+    options: getManualStatusOptions(progress),
     onChange: async (nextStatus) => {
+      if (!unitPassed && (nextStatus === 'reviewing' || nextStatus === 'mastered')) {
+        return;
+      }
       const nowIso = formatLocalISO(new Date());
       const progressId = `${pack.packId}:${unit.id}`;
       const prevRecord = progress ? { ...progress } : null;
@@ -436,12 +435,27 @@ function createUnitDetailContent({
   statusSegWrap.appendChild(statusSeg.el);
   const manualNote = document.createElement('p');
   manualNote.className = 't-footnote manual-status-note';
-  manualNote.textContent = t('map.manualStatusNote');
+  manualNote.textContent = unitPassed ? t('map.manualStatusNote') : t('map.manualStatusNoteUnpassed');
   statusSegWrap.appendChild(manualNote);
   statusDetails.appendChild(statusSegWrap);
   wrap.appendChild(statusDetails);
 
   return wrap;
+}
+
+/**
+ * Build manual status segmented options for Map detail sheet.
+ * Unpassed units disable "復習中" and "定着" so manual overrides cannot create
+ * states that startup normalization reverts back to "学習中".
+ */
+export function getManualStatusOptions(progress) {
+  const passed = isUnitPassed(progress);
+  return [
+    { value: 'untouched', label: t('detail.unitStatus.untouched'), disabled: false },
+    { value: 'learning', label: t('detail.unitStatus.learning'), disabled: false },
+    { value: 'reviewing', label: t('detail.unitStatus.reviewing'), disabled: !passed },
+    { value: 'mastered', label: t('detail.unitStatus.mastered'), disabled: !passed },
+  ];
 }
 
 /**

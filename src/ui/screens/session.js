@@ -22,6 +22,7 @@ import {
   tryImportQuizFromClipboardOrFallback,
 } from '../../domain/quizBridge.js';
 import {
+  buildSessionUnitQuizHref,
   computeActiveElapsedMs,
   discardActiveSession,
   isCompactLandscape,
@@ -764,32 +765,25 @@ export function renderSessionScreen(
     const quizBase = sanitizeAllowedHref(effectiveLinks.quizBase);
     const noQuiz = isNoQuizUnit(sessionCtx.unit, { pack });
     if (quizBase && sessionCtx.unit.quiz !== 'none' && !noQuiz) {
-      try {
-        const cov = computeUnitCoverage(sessionCtx.unit.id, snap.quizAttempts || [], {
-          pack,
-          cycleStartedAt: sessionCtx.unitProgress?.passCycle?.startedAt || null,
-        });
-        const remainingAll = cov.remainingIds.length > 0 ? cov.remainingIds : cov.questionIds;
-        const batchNums = extractFeSiteQuestionNumbers(remainingAll.slice(0, 5));
-        const qu = new URL(quizBase);
-        qu.searchParams.set('unit', sessionCtx.unit.id);
-        if (batchNums.length > 0) {
-          qu.searchParams.set('ids', batchNums.join(','));
-        }
-        qu.searchParams.set('purpose', 'unit');
-        qu.searchParams.set('from', 'note');
-        if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
-          qu.searchParams.set('back', window.location.href);
-        }
+      const built = buildSessionUnitQuizHref({
+        quizBase,
+        unitId: sessionCtx.unit.id,
+        activeQuestionIds: activeSession.ref?.questionIds || null,
+        unitProgress: sessionCtx.unitProgress,
+        quizAttempts: snap.quizAttempts || [],
+        pack,
+        backUrl: typeof window !== 'undefined' ? window.location.href : null,
+      });
+      if (built.href) {
+        const countSuffix =
+          built.questionNumbers.length > 0 ? `・${built.questionNumbers.length}問` : '';
         ordered.push({
           type: 'quiz',
-          label: '解く（クイズ）',
-          href: qu.href,
+          label: `解く（クイズ${countSuffix}）`,
+          href: built.href,
           external: false,
           isPrimary: false,
         });
-      } catch {
-        // ignore invalid base
       }
     }
     links = ordered;

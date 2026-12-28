@@ -1,4 +1,7 @@
+import { sanitizeAllowedHref } from '../content/loader.js';
 import { formatLocalISO, getDayKey, getDurationMinutesFloor } from './daykey.js';
+import { computeUnitCoverage, getUnitQuestionIds } from './mastery.js';
+import { FE_SITE_Q_UNIT_MAP } from './quiz.js';
 import { applySelfRatingToSchedule } from './review.js';
 import {
   addCompletedTodayEntry,
@@ -460,5 +463,94 @@ export async function saveSessionReflection({
       // Even if rollback fails under quota pressure, baseline snapshot prevents double-counting on retry
     }
     throw err;
+  }
+}
+
+/**
+ * Select the ordered `fe-site:N` question IDs to launch in a unit session's quiz link.
+ * - When `activeQuestionIds` is supplied (e.g., consolidate weak-unit retry or Subject B 1-question step),
+ *   uses those exact valid unit question IDs in order so step completion and launched questions match 1:1.
+ * - Otherwise falls back to cumulative coverage remaining questions (up to `limit`, default 5).
+ */
+export function selectSessionUnitQuizQuestionIds({
+  unitId,
+  activeQuestionIds = null,
+  unitProgress = null,
+  quizAttempts = [],
+  pack = null,
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
+  limit = 5,
+} = {}) {
+  if (!unitId) return [];
+  const unitQuestionIds = getUnitQuestionIds(unitId, { pack, qUnitMap });
+  const unitQuestionSet = new Set(unitQuestionIds);
+
+  if (Array.isArray(activeQuestionIds) && activeQuestionIds.length > 0) {
+    const picked = [];
+    const seen = new Set();
+    for (const qId of activeQuestionIds) {
+      if (typeof qId !== 'string' || seen.has(qId)) continue;
+      if (!/^fe-site:\d+$/.test(qId)) continue;
+      if (unitQuestionSet.size > 0 && !unitQuestionSet.has(qId)) continue;
+      seen.add(qId);
+      picked.push(qId);
+    }
+    if (picked.length > 0) return picked;
+  }
+
+  const cov = computeUnitCoverage(unitId, quizAttempts, {
+    pack,
+    qUnitMap,
+    cycleStartedAt: unitProgress?.passCycle?.startedAt || null,
+  });
+  const remainingAll = cov.remainingIds.length > 0 ? cov.remainingIds : cov.questionIds;
+  return remainingAll.slice(0, limit);
+}
+
+/**
+ * Build the safe quiz URL (`?unit=...&ids=...&purpose=unit&from=note&back=...`) for a unit session.
+ */
+export function buildSessionUnitQuizHref({
+  quizBase,
+  unitId,
+  activeQuestionIds = null,
+  unitProgress = null,
+  quizAttempts = [],
+  pack = null,
+  qUnitMap = FE_SITE_Q_UNIT_MAP,
+  backUrl = null,
+} = {}) {
+  const safeBase = sanitizeAllowedHref(quizBase);
+  if (!safeBase || !unitId) return { href: null, questionIds: [], questionNumbers: [] };
+
+  const questionIds = selectSessionUnitQuizQuestionIds({
+    unitId,
+    activeQuestionIds,
+    unitProgress,
+    quizAttempts,
+    pack,
+    qUnitMap,
+  });
+  const questionNumbers = questionIds
+    .map((qId) => {
+      const m = /^fe-site:(\d+)$/.exec(String(qId));
+      return m ? Number(m[1]) : null;
+    })
+    .filter((n) => n != null);
+
+  try {
+    const qu = new URL(safeBase);
+    qu.searchParams.set('unit', unitId);
+    if (questionNumbers.length > 0) {
+      qu.searchParams.set('ids', questionNumbers.join(','));
+    }
+    qu.searchParams.set('purpose', 'unit');
+    qu.searchParams.set('from', 'note');
+    if (typeof backUrl === 'string' && /^https?:|^file:/.test(backUrl)) {
+      qu.searchParams.set('back', backUrl);
+    }
+    return { href: qu.href, questionIds, questionNumbers };
+  } catch {
+    return { href: null, questionIds: [], questionNumbers: [] };
   }
 }

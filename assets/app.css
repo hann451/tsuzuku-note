@@ -836,6 +836,11 @@ textarea::placeholder {
   border: 1px solid var(--line);
 }
 
+.segmented-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 /* Form Inputs inside Sheets */
 .field {
   display: flex;
@@ -5383,6 +5388,31 @@ dialog.alert-dialog::backdrop {
   margin: calc(var(--s-2) * -1) 0 0;
   color: var(--ink-3);
   text-align: center;
+}
+
+.mock-sheet-secondary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-btn);
+  background-color: var(--surface-2, var(--bg));
+  border: 1px solid var(--line);
+  text-align: center;
+}
+
+.mock-sheet-secondary-note {
+  margin: 0;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.mock-sheet-secondary-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  text-decoration: none;
 }
 
 .mock-sheet-fields {

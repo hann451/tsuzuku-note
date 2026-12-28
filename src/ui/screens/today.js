@@ -1711,7 +1711,15 @@ export function renderTodayScreen(
         if (!targetUnit) return;
         onStartSession({
           trackId: 'exam',
-          ref: { type: 'unit', id: targetUnit.id, packId: pack.packId, title: targetUnit.title },
+          ref: {
+            type: 'unit',
+            id: targetUnit.id,
+            packId: pack.packId,
+            title: targetUnit.title,
+            ...(Array.isArray(primaryAction.questionIds) && primaryAction.questionIds.length > 0
+              ? { questionIds: primaryAction.questionIds.slice() }
+              : {}),
+          },
           prevPosition: null,
           expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
         });
@@ -2843,6 +2851,25 @@ export function openMockResultSheet({
         resNote.className = 't-footnote mock-sheet-source-note';
         resNote.textContent = officialRes.label;
         form.appendChild(resNote);
+      }
+
+      if (officialRes.secondary?.url) {
+        const secWrap = document.createElement('div');
+        secWrap.className = 'mock-sheet-secondary';
+
+        const secNote = document.createElement('p');
+        secNote.className = 't-footnote mock-sheet-secondary-note';
+        secNote.textContent = t('mock.secondaryHint');
+
+        const secLink = document.createElement('a');
+        secLink.className = 'text-link-btn pressable mock-sheet-secondary-link';
+        secLink.href = officialRes.secondary.url;
+        secLink.target = '_blank';
+        secLink.rel = 'noopener noreferrer';
+        secLink.textContent = `${officialRes.secondary.label} ↗`;
+
+        secWrap.append(secNote, secLink);
+        form.appendChild(secWrap);
       }
 
       const fieldsRow = document.createElement('div');

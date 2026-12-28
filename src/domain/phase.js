@@ -649,6 +649,31 @@ function pickWeakRetryQuestionIds(
   return [...wrongFirst, ...rest].slice(0, limit);
 }
 
+function pickSubjectBQuestionIds(
+  unitId,
+  up,
+  quizAttempts = [],
+  { pack = null, qUnitMap = FE_SITE_Q_UNIT_MAP, dayStartHour = 4, limit = 1 } = {}
+) {
+  if (!unitId) return [];
+  if (!isUnitPassed(up)) {
+    const cov = computeUnitCoverage(unitId, quizAttempts, {
+      pack,
+      qUnitMap,
+      cycleStartedAt: up?.passCycle?.startedAt || null,
+    });
+    if (cov.remainingIds.length > 0) {
+      return cov.remainingIds.slice(0, limit);
+    }
+  }
+  return pickWeakRetryQuestionIds(unitId, quizAttempts, {
+    pack,
+    qUnitMap,
+    dayStartHour,
+    limit,
+  });
+}
+
 /**
  * Determine whether a locked dayLog.oneMovePlan should be reused for today (P1-3).
  * Regenerates only when study phase, examDate, or packId changed.
@@ -753,8 +778,24 @@ export function evaluateOneMovePlanCompletion(
       done = isMockStepDone(step);
     } else if (kind === 'keypoints') {
       done = keypointsDoneToday;
+    } else if (kind === 'subject_b') {
+      const up = step.unitId ? progByUnit.get(step.unitId) : null;
+      const passedToday = Boolean(isUnitPassed(up) && up?.passedAt === todayKey);
+      if (Array.isArray(step.questionIds) && step.questionIds.length > 0) {
+        done = Boolean(
+          step.questionIds.every((qId) => todayAnsweredQIds.has(qId)) ||
+            (step.unitId && todayUnitSessionIds.has(step.unitId)) ||
+            passedToday
+        );
+      } else {
+        done = Boolean(
+          step.unitId &&
+            (todayUnitSessionIds.has(step.unitId) ||
+              todayAnsweredUnitIds.has(step.unitId) ||
+              passedToday)
+        );
+      }
     } else if (
-      kind === 'subject_b' ||
       kind === 'mock_review' ||
       kind === 'review_wrong' ||
       kind === 'final_review_only'
@@ -917,12 +958,20 @@ export function computeTodayOneMove({
     continuity.totalStudyDays > 0 &&
     continuity.totalStudyDays % SUBJECT_B_CADENCE_INTERVAL === 0;
 
-  // Unpassed started units (P0-2: status !== 'untouched' && !isUnitPassed, excluding no_quiz)
+  // Unpassed started units (P0-2: status !== 'untouched' && !isUnitPassed, excluding no_quiz & revisit).
+  // Revisit units (2x consecutive failures) advance out of today's primary unit slot and are picked up
+  // by the review queue and consolidate-phase weak-unit retry, falling back only if no other unpassed units remain.
   const startedUnpassed = orderedUnits.filter((u) => {
     if (isNoQuizUnit(u, { pack, qUnitMap })) return false;
     const up = progByUnit.get(u.id);
-    return up && !up.deletedAt && up.status !== 'untouched' && !isUnitPassed(up);
+    return up && !up.deletedAt && up.status !== 'untouched' && !isUnitPassed(up) && !up.revisit;
   });
+  const revisitUnit =
+    orderedUnits.find((u) => {
+      if (isNoQuizUnit(u, { pack, qUnitMap })) return false;
+      const up = progByUnit.get(u.id);
+      return Boolean(up && !up.deletedAt && up.revisit === true && !isUnitPassed(up));
+    }) || null;
   const nextUntouchedUnit =
     orderedUnits.find((u) => {
       const up = progByUnit.get(u.id);
@@ -931,10 +980,21 @@ export function computeTodayOneMove({
   const nextUnpassedUnit =
     startedUnpassed[0] ||
     orderedUnits.find(
-      (u) => !isNoQuizUnit(u, { pack, qUnitMap }) && !isUnitPassed(progByUnit.get(u.id))
+      (u) =>
+        !isNoQuizUnit(u, { pack, qUnitMap }) &&
+        !isUnitPassed(progByUnit.get(u.id)) &&
+        !progByUnit.get(u.id)?.revisit
     ) ||
+    revisitUnit ||
     null;
   const nextSubjectBUnit =
+    orderedUnits.find(
+      (u) =>
+        u.subject === 'B' &&
+        !isNoQuizUnit(u, { pack, qUnitMap }) &&
+        !isUnitPassed(progByUnit.get(u.id)) &&
+        !progByUnit.get(u.id)?.revisit
+    ) ||
     orderedUnits.find(
       (u) =>
         u.subject === 'B' &&
@@ -943,7 +1003,6 @@ export function computeTodayOneMove({
     ) ||
     orderedUnits.find((u) => u.subject === 'B' && !isNoQuizUnit(u, { pack, qUnitMap })) ||
     null;
-  const revisitUnit = orderedUnits.find((u) => progByUnit.get(u.id)?.revisit === true) || null;
 
   const reviewStep = buildReviewStep(dailyReview.items, quizAttempts, {
     pack,
@@ -1024,12 +1083,20 @@ export function computeTodayOneMove({
     }
   } else if (isSubjectBDay && nextSubjectBUnit) {
     activeUnit = nextSubjectBUnit;
+    const subjectBQuestionIds = pickSubjectBQuestionIds(
+      nextSubjectBUnit.id,
+      progByUnit.get(nextSubjectBUnit.id),
+      quizAttempts,
+      { pack, qUnitMap, dayStartHour, limit: 1 }
+    );
+    const qCount = subjectBQuestionIds.length || 1;
     steps.push({
       id: 'subject-b-1q',
       kind: 'subject_b',
-      label: `科目B『${nextSubjectBUnit.title}』を1問解く`,
+      label: `科目B『${nextSubjectBUnit.title}』を${qCount}問解く`,
       minutes: 12,
       unitId: nextSubjectBUnit.id,
+      questionIds: subjectBQuestionIds,
       isMinLine: true,
       note: '3日に1回の科目B演習',
     });
@@ -1065,12 +1132,20 @@ export function computeTodayOneMove({
       });
     }
     if (nextSubjectBUnit) {
+      const subjectBQuestionIds = pickSubjectBQuestionIds(
+        nextSubjectBUnit.id,
+        progByUnit.get(nextSubjectBUnit.id),
+        quizAttempts,
+        { pack, qUnitMap, dayStartHour, limit: 1 }
+      );
+      const qCount = subjectBQuestionIds.length || 1;
       steps.push({
         id: `consolidate-b-${nextSubjectBUnit.id}`,
         kind: 'subject_b',
-        label: `科目B『${nextSubjectBUnit.title}』を1問`,
+        label: `科目B『${nextSubjectBUnit.title}』を${qCount}問`,
         minutes: 10,
         unitId: nextSubjectBUnit.id,
+        questionIds: subjectBQuestionIds,
         isMinLine: false,
       });
     }
@@ -1091,7 +1166,8 @@ export function computeTodayOneMove({
         })
       );
     } else {
-      activeUnit = startedUnpassed[0] || nextUntouchedUnit;
+      // Advance past revisit units to next untouched unit; fall back to revisitUnit only when no other unpassed unit remains (no dead-end)
+      activeUnit = startedUnpassed[0] || nextUntouchedUnit || revisitUnit;
       if (activeUnit) {
         if (isNoQuizUnit(activeUnit, { pack, qUnitMap })) {
           // Generic no_quiz exception: read-only step, never auto-passed
@@ -1184,8 +1260,16 @@ export function computeTodayOneMove({
 
   // Build concrete preview for tomorrow
   const nextAfterActive = activeUnit
-    ? orderedUnits.find((u) => (u.order ?? 0) > (activeUnit.order ?? 0) && !isUnitPassed(progByUnit.get(u.id)))
-    : nextUntouchedUnit;
+    ? orderedUnits.find(
+        (u) =>
+          (u.order ?? 0) > (activeUnit.order ?? 0) &&
+          !isUnitPassed(progByUnit.get(u.id)) &&
+          !progByUnit.get(u.id)?.revisit
+      ) ||
+      orderedUnits.find(
+        (u) => (u.order ?? 0) > (activeUnit.order ?? 0) && !isUnitPassed(progByUnit.get(u.id))
+      )
+    : nextUntouchedUnit || revisitUnit;
   let tomorrowPreview = '明日：復習 → 次の単元を5分進める';
   if (phaseInfo.daysUntilExam <= 2) {
     tomorrowPreview = '明日：要点（keyPoint）を見直す（約10分）';

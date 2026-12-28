@@ -116,6 +116,22 @@ export function validatePack(pack) {
         );
       }
     }
+    if (pack.officialResources.secondary != null) {
+      if (
+        typeof pack.officialResources.secondary !== 'object' ||
+        Array.isArray(pack.officialResources.secondary)
+      ) {
+        throw new Error('Content pack officialResources.secondary must be an object');
+      }
+      const secUrl = pack.officialResources.secondary.url;
+      if (secUrl != null && secUrl !== '') {
+        if (!sanitizeHttpsHref(secUrl)) {
+          throw new Error(
+            'Content pack contains disallowed link scheme in officialResources.secondary.url'
+          );
+        }
+      }
+    }
   }
   for (const unit of pack.units) {
     if (!unit || !Array.isArray(unit.links)) continue;
@@ -211,7 +227,8 @@ export function resolveLinkHref(templateHref, linksSettings = {}, pack = null) {
 }
 
 /**
- * Resolve the official exam resource URL (https: only) & label (P0-3).
+ * Resolve the official exam resource URL (https: only) & label (P0-3),
+ * plus optional secondary resource (e.g. excerpt public exam for round 2).
  * Priority: settings.links.officialExamUrl > pack.officialResources.publicExamUrl.
  */
 export function resolveOfficialExamResource({ settings = {}, pack = null } = {}) {
@@ -221,9 +238,16 @@ export function resolveOfficialExamResource({ settings = {}, pack = null } = {})
     typeof pack?.officialResources?.label === 'string' && pack.officialResources.label.trim()
       ? pack.officialResources.label.trim()
       : 'IPA公開問題（サンプル問題セット）';
+  const secUrl = sanitizeHttpsHref(pack?.officialResources?.secondary?.url);
+  const secLabel =
+    typeof pack?.officialResources?.secondary?.label === 'string' &&
+    pack.officialResources.secondary.label.trim()
+      ? pack.officialResources.secondary.label.trim()
+      : 'IPA公開問題（令和7年度・抜粋）';
   return {
     url: userUrl || packUrl || null,
     label,
+    secondary: secUrl ? { url: secUrl, label: secLabel } : null,
   };
 }
 

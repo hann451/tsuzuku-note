@@ -28,6 +28,7 @@ import {
 import { applySelfRatingToSchedule, REVIEW_INTERVALS } from '../src/domain/review.js';
 import { saveSessionReflection } from '../src/domain/session.js';
 import { keyFor } from '../src/store/adapters/local.js';
+import { getManualStatusOptions } from '../src/ui/screens/map.js';
 import { createMemoryStore } from './helpers/memory-storage.js';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -506,50 +507,113 @@ test('CV-05: free-solved attempts directly in fequiz_log_v1 (without note) combi
   assert.equal(up.passSource, 'quiz_coverage');
 });
 
-test('CV-06: 2 consecutive failures set revisit=true; passing later clears revisit', async () => {
+test('CV-06: 2 consecutive failures set revisit=true, advance today one-move to next unit (falling back only when revisit is sole unpassed), and passing later clears revisit', async () => {
   const { store } = createMemoryStore();
   await store.init();
 
-  // Fail 1 (fe-a-0202: q14, q15)
+  // Fail 1 (fe-a-0101: q1..q5 -> 2/5 fail)
   const f1 = [
-    { id: 'f1_1', q: 'fe-site:14', u: 'fe-a-0202', ok: false, at: '2026-12-28T10:00:00+09:00' },
-    { id: 'f1_2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'f1_1', q: 'fe-site:1', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:00:00+09:00' },
+    { id: 'f1_2', q: 'fe-site:2', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:01:00+09:00' },
+    { id: 'f1_3', q: 'fe-site:3', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:02:00+09:00' },
+    { id: 'f1_4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T10:03:00+09:00' },
+    { id: 'f1_5', q: 'fe-site:5', u: 'fe-a-0101', ok: false, at: '2026-12-28T10:04:00+09:00' },
   ];
   for (const a of f1) await store.put('quizAttempts', a);
   await applyQuizResultsToUnitProgress(store, samplePack, f1, {
     todayKey: '2026-12-28',
-    now: new Date('2026-12-28T10:02:00+09:00'),
+    now: new Date('2026-12-28T10:05:00+09:00'),
   });
-  let up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  let up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
   assert.equal(up.failStreak, 1);
   assert.equal(up.revisit, false);
 
+  // After 1st failure (not revisit yet): Today's 1 move stays on fe-a-0101
+  const moveAfter1 = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: await store.list('unitProgress'),
+    quizAttempts: await store.list('quizAttempts'),
+    settings: { examDate: '2027-03-01' },
+    todayKey: '2026-12-28',
+  });
+  assert.equal(moveAfter1.activeUnit?.id, 'fe-a-0101');
+
   // Fail 2 -> revisit=true
   const f2 = [
-    { id: 'f2_1', q: 'fe-site:14', u: 'fe-a-0202', ok: false, at: '2026-12-28T11:00:00+09:00' },
-    { id: 'f2_2', q: 'fe-site:15', u: 'fe-a-0202', ok: false, at: '2026-12-28T11:01:00+09:00' },
+    { id: 'f2_1', q: 'fe-site:1', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:00:00+09:00' },
+    { id: 'f2_2', q: 'fe-site:2', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:01:00+09:00' },
+    { id: 'f2_3', q: 'fe-site:3', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:02:00+09:00' },
+    { id: 'f2_4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T11:03:00+09:00' },
+    { id: 'f2_5', q: 'fe-site:5', u: 'fe-a-0101', ok: false, at: '2026-12-28T11:04:00+09:00' },
   ];
   for (const a of f2) await store.put('quizAttempts', a);
   await applyQuizResultsToUnitProgress(store, samplePack, f2, {
     todayKey: '2026-12-28',
-    now: new Date('2026-12-28T11:02:00+09:00'),
+    now: new Date('2026-12-28T11:05:00+09:00'),
   });
-  up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
   assert.equal(up.failStreak, 2);
   assert.equal(up.revisit, true);
   assert.equal(isUnitPassed(up), false);
 
+  // After 2nd failure (revisit=true): Today's 1 move advances past fe-a-0101 to next unit (fe-a-0102),
+  // while next day's review queue picks up fe-a-0101
+  const moveNextDay = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: await store.list('unitProgress'),
+    quizAttempts: await store.list('quizAttempts'),
+    settings: { examDate: '2027-03-01' },
+    todayKey: '2026-12-29',
+  });
+  assert.equal(moveNextDay.activeUnit?.id, 'fe-a-0102');
+  const revStep = moveNextDay.steps.find((s) => s.kind === 'review');
+  assert.ok(revStep && revStep.unitIds.includes('fe-a-0101'), 'revisit unit must be picked up by review queue');
+  const unitSteps = moveNextDay.steps.filter((s) => s.kind !== 'review');
+  assert.ok(unitSteps.length > 0 && unitSteps.every((s) => s.unitId === 'fe-a-0102'));
+
+  // When ONLY revisit unit remains unpassed (all other 54 units passed), Today falls back to it (no dead end)
+  const onlyRevisitRemaining = samplePack.units.map((u) =>
+    u.id === 'fe-a-0101'
+      ? up
+      : {
+          id: `fe-sample:${u.id}`,
+          packId: 'fe-sample',
+          unitId: u.id,
+          status: 'reviewing',
+          passed: true,
+          passedAt: '2026-12-20',
+          review: { stage: 2, dueOn: '2027-01-10', source: 'quiz' },
+        }
+  );
+  const moveOnlyRevisit = computeTodayOneMove({
+    pack: samplePack,
+    unitProgress: onlyRevisitRemaining,
+    quizAttempts: await store.list('quizAttempts'),
+    settings: { examDate: '2027-03-01' },
+    todayKey: '2026-12-29',
+  });
+  assert.equal(moveOnlyRevisit.phase.phase, 'initial');
+  assert.equal(moveOnlyRevisit.activeUnit?.id, 'fe-a-0101');
+  assert.ok(moveOnlyRevisit.primaryStep, 'must not dead-end when only revisit unit remains');
+  assert.ok(
+    moveOnlyRevisit.steps.some((s) => s.kind !== 'review' && s.unitId === 'fe-a-0101'),
+    'fallback steps must target the remaining revisit unit'
+  );
+
   // Pass on 3rd cycle -> revisit clears
   const p3 = [
-    { id: 'p3_1', q: 'fe-site:14', u: 'fe-a-0202', ok: true, at: '2026-12-28T12:00:00+09:00' },
-    { id: 'p3_2', q: 'fe-site:15', u: 'fe-a-0202', ok: true, at: '2026-12-28T12:01:00+09:00' },
+    { id: 'p3_1', q: 'fe-site:1', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:00:00+09:00' },
+    { id: 'p3_2', q: 'fe-site:2', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:01:00+09:00' },
+    { id: 'p3_3', q: 'fe-site:3', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:02:00+09:00' },
+    { id: 'p3_4', q: 'fe-site:4', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:03:00+09:00' },
+    { id: 'p3_5', q: 'fe-site:5', u: 'fe-a-0101', ok: true, at: '2026-12-28T12:04:00+09:00' },
   ];
   for (const a of p3) await store.put('quizAttempts', a);
   await applyQuizResultsToUnitProgress(store, samplePack, p3, {
     todayKey: '2026-12-28',
-    now: new Date('2026-12-28T12:02:00+09:00'),
+    now: new Date('2026-12-28T12:05:00+09:00'),
   });
-  up = await store.get('unitProgress', 'fe-sample:fe-a-0202');
+  up = await store.get('unitProgress', 'fe-sample:fe-a-0101');
   assert.equal(up.passed, true);
   assert.equal(up.revisit, false);
   assert.equal(up.failStreak, 0);
@@ -866,4 +930,47 @@ test('MG-04: normalizeUnitPassStates promotes unpassed units that satisfy P0-2 c
     nowIso: '2026-12-28T12:05:00+09:00',
   });
   assert.deepEqual(changed2, []);
+});
+
+test('P2: map manual status options disable reviewing/mastered for unpassed units and enable all 4 for passed units', () => {
+  const untouchedOpts = getManualStatusOptions(null);
+  assert.deepEqual(
+    untouchedOpts.map((o) => [o.value, o.disabled]),
+    [
+      ['untouched', false],
+      ['learning', false],
+      ['reviewing', true],
+      ['mastered', true],
+    ]
+  );
+
+  const revisitOpts = getManualStatusOptions({
+    status: 'reviewing',
+    passed: false,
+    revisit: true,
+  });
+  assert.deepEqual(
+    revisitOpts.map((o) => [o.value, o.disabled]),
+    [
+      ['untouched', false],
+      ['learning', false],
+      ['reviewing', true],
+      ['mastered', true],
+    ]
+  );
+
+  const passedOpts = getManualStatusOptions({
+    status: 'reviewing',
+    passed: true,
+    revisit: false,
+  });
+  assert.deepEqual(
+    passedOpts.map((o) => [o.value, o.disabled]),
+    [
+      ['untouched', false],
+      ['learning', false],
+      ['reviewing', false],
+      ['mastered', false],
+    ]
+  );
 });
