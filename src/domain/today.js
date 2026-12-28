@@ -1399,3 +1399,66 @@ export function pickTodaysQuestion({
     unit,
   };
 }
+
+/**
+ * Audit2 P0-2: Choose target for "もう1つやる" when today's planned actions are all done.
+ * 1. Prefer nextAction.swapCandidates[0] when available.
+ * 2. Otherwise pick the first untouched unit in pack order (subject order -> unit.order).
+ * 3. Otherwise pick the first non-mastered unit in pack order.
+ * 4. Otherwise fall back to minline.
+ */
+export function pickMoreActionTarget({ nextAction = null, pack = null, unitProgress = [] } = {}) {
+  const swap = nextAction?.swapCandidates?.[0] || null;
+  if (swap && swap.ref) {
+    return {
+      trackId: swap.trackId || 'exam',
+      ref: swap.ref,
+      prevPosition: swap.position || null,
+    };
+  }
+
+  if (pack && Array.isArray(pack.units) && pack.units.length > 0) {
+    const progressByUnit = new Map();
+    for (const up of unitProgress || []) {
+      if (!up || up.deletedAt) continue;
+      if (!pack.packId || up.packId === pack.packId) {
+        progressByUnit.set(up.unitId, up);
+      }
+    }
+    const subjectOrder = new Map((pack.subjects || []).map((s, idx) => [s.id, idx]));
+    const orderedUnits = pack.units.slice().sort((a, b) => {
+      const sa = subjectOrder.get(a.subject) ?? 99;
+      const sb = subjectOrder.get(b.subject) ?? 99;
+      if (sa !== sb) return sa - sb;
+      return (a.order ?? 0) - (b.order ?? 0);
+    });
+
+    const firstUntouched = orderedUnits.find((u) => {
+      const st = progressByUnit.get(u.id)?.status || 'untouched';
+      return st === 'untouched';
+    });
+    const chosen =
+      firstUntouched ||
+      orderedUnits.find((u) => (progressByUnit.get(u.id)?.status || 'untouched') !== 'mastered') ||
+      null;
+
+    if (chosen) {
+      return {
+        trackId: 'exam',
+        ref: {
+          type: 'unit',
+          id: chosen.id,
+          packId: pack.packId,
+          title: chosen.title,
+        },
+        prevPosition: null,
+      };
+    }
+  }
+
+  return {
+    trackId: 'exam',
+    ref: { type: 'minline', id: 'minline', title: 'もう1つ進める' },
+    prevPosition: null,
+  };
+}

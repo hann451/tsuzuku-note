@@ -16,6 +16,7 @@ import {
   deferCarryoverItemsToPlan,
   EXAM_SECTION_LIMIT,
   HOME_SCREEN_HINT_COOLDOWN_MS,
+  pickMoreActionTarget,
   pickNextAction,
   removeCompletedTodayEntry,
   removeDayLogListId,
@@ -801,4 +802,65 @@ test('Swarm Guard #2: computeCarryoverItems, carryOverItemsToToday, deferCarryov
   const secRestored = computeTodaySections({ tasks, todos, unitProgress: [], pack: samplePack, dayLog: logRestored, todayKey });
   assert.equal(secRestored.todoAndAssignments.openTodos.length, 2);
   assert.equal(secRestored.todoAndAssignments.assignments.length, 2);
+});
+
+test('Audit2 P0-2: 全部完了の状態で「もう1つやる」を押すと、未着手の単元が選ばれる', () => {
+  const miniPack = {
+    packId: 'fe-sample',
+    subjects: [{ id: 'A', label: '科目A' }],
+    units: [
+      { id: 'u1', subject: 'A', order: 1, title: '単元1' },
+      { id: 'u2', subject: 'A', order: 2, title: '単元2' },
+      { id: 'u3', subject: 'A', order: 3, title: '単元3' },
+    ],
+  };
+  const unitProgress = [
+    { id: 'fe-sample:u1', packId: 'fe-sample', unitId: 'u1', status: 'mastered' },
+    { id: 'fe-sample:u2', packId: 'fe-sample', unitId: 'u2', status: 'learning' },
+  ];
+  const allDoneNextAction = { primary: null, swapCandidates: [], allDone: true };
+  const target = pickMoreActionTarget({ nextAction: allDoneNextAction, pack: miniPack, unitProgress });
+  assert.equal(target.ref.type, 'unit');
+  assert.equal(target.ref.id, 'u3');
+});
+
+test('Audit2 P0-2: units[0] が完了済みなら、「もう1つやる」で units[0] は選ばれない', () => {
+  const miniPack = {
+    packId: 'fe-sample',
+    subjects: [{ id: 'A', label: '科目A' }],
+    units: [
+      { id: 'u1', subject: 'A', order: 1, title: '単元1' },
+      { id: 'u2', subject: 'A', order: 2, title: '単元2' },
+    ],
+  };
+  const unitProgress = [
+    { id: 'fe-sample:u1', packId: 'fe-sample', unitId: 'u1', status: 'mastered' },
+  ];
+  // Case A: no swapCandidates -> picks u2 (not u1)
+  const t1 = pickMoreActionTarget({
+    nextAction: { primary: null, swapCandidates: [], allDone: true },
+    pack: miniPack,
+    unitProgress,
+  });
+  assert.notEqual(t1.ref.id, 'u1');
+  assert.equal(t1.ref.id, 'u2');
+
+  // Case B: swapCandidates present -> prefers swapCandidates[0]
+  const t2 = pickMoreActionTarget({
+    nextAction: {
+      primary: null,
+      swapCandidates: [
+        {
+          trackId: 'exam',
+          ref: { type: 'unit', id: 'u2', packId: 'fe-sample', title: '単元2' },
+          position: 'p.10',
+        },
+      ],
+      allDone: true,
+    },
+    pack: miniPack,
+    unitProgress,
+  });
+  assert.equal(t2.ref.id, 'u2');
+  assert.equal(t2.prevPosition, 'p.10');
 });

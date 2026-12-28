@@ -4928,6 +4928,56 @@ dialog.alert-dialog::backdrop {
   color: var(--ink-2);
 }
 
+/* Audit2 P1-1..P1-4 styles */
+.onboarding-lead {
+  margin: 8px 0 0;
+  font-size: var(--text-subhead);
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.today-exam-prompt-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 2px 0;
+  margin: 0 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.session-link-btn--primary {
+  background: var(--ink);
+  color: var(--surface);
+  border-color: var(--ink);
+}
+
+.session-grow-keypoint {
+  margin-top: 4px;
+  font-size: var(--text-footnote);
+  font-weight: 500;
+  color: var(--surface);
+  opacity: 0.92;
+  line-height: 1.45;
+}
+
+.unit-detail-keypoint {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--ink);
+}
+
 /* Record redesign (Usable2 R-1..R-5) */
 .record-hero-sub {
   margin: 0;

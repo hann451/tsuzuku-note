@@ -170,6 +170,8 @@ export function openReflectionSheet({
 
   const ratingLabels = isExam ? t('session.ratingExam') : t('session.ratingFocus');
   const isUnderOneMin = durationMin < 1;
+  // Audit2 P1-3: Never make "記録せず破棄" the primary button on the first onboarding session
+  const preferDiscard = isUnderOneMin && !activeSession?.fromOnboarding;
 
   // Shared refs between scrollable body and pinned footer (P1-8, P2-3)
   let nextInput = null;
@@ -241,21 +243,39 @@ export function openReflectionSheet({
     });
     const prevDayMin = Math.max(0, todayTotalsAfter.totalMin - durationMin);
 
+    // Audit2 P1-3: Record firstSessionDayKey on first real session so Today can offer exam-date link next day
+    if (!afterSnap.meta?.firstSessionDayKey) {
+      store.putMeta({ firstSessionDayKey: dayKey }).catch(() => {});
+    }
+
+    const matchedUnit = isExam
+      ? (pack?.units || []).find((u) => u && u.id === activeSession.ref?.id) || null
+      : null;
+    const learnedKeyPoint = isExam && markDone && matchedUnit?.keyPoint ? matchedUnit.keyPoint : null;
+
     close('saved');
     if (onSaved) onSaved();
 
-    // P3-2: Completion feedback banner (remove 60-min denominator bar; show only +N分 今日合計 + status change)
-    if (typeof document !== 'undefined' && durationMin >= 1) {
+    // P3-2 & Audit2 P1-4: Completion feedback banner (+N分 今日合計, plus 分かったこと when unit marked done)
+    if (typeof document !== 'undefined' && (durationMin >= 1 || learnedKeyPoint)) {
       const ov = document.createElement('div');
       ov.className = 'session-grow-banner';
       ov.setAttribute('role', 'status');
 
       const headline = document.createElement('div');
       headline.className = 'session-grow-head tabular';
-      headline.textContent = `＋${durationMin}分　今日 ${formatDurationJa(todayTotalsAfter.totalMin)}`;
+      headline.textContent =
+        durationMin >= 1
+          ? `＋${durationMin}分　今日 ${formatDurationJa(todayTotalsAfter.totalMin)}`
+          : `記録しました　今日 ${formatDurationJa(todayTotalsAfter.totalMin)}`;
 
       ov.appendChild(headline);
-      if (statusChangedLine) {
+      if (learnedKeyPoint) {
+        const kpLine = document.createElement('div');
+        kpLine.className = 'session-grow-keypoint';
+        kpLine.textContent = `分かったこと：${learnedKeyPoint}`;
+        ov.appendChild(kpLine);
+      } else if (statusChangedLine) {
         const stLine = document.createElement('div');
         stLine.className = 'session-grow-status';
         stLine.textContent = statusChangedLine;
@@ -265,7 +285,7 @@ export function openReflectionSheet({
       setTimeout(() => {
         ov.classList.add('is-leaving');
         setTimeout(() => ov.remove(), 180);
-      }, 1200);
+      }, learnedKeyPoint ? 2400 : 1200);
     }
 
     // Targeted Undo toast (P1-4: never overwrites unrelated dayLog mutations)
@@ -406,51 +426,7 @@ export function openReflectionSheet({
       posDetails.append(posSummary, posField);
       wrap.appendChild(posDetails);
 
-      // Usable2 O-3 & O-4: Ask exam date ONCE after first session (never again if answered or ignored)
-      const priorRealSessions = (snap.sessions || []).filter((s) => s && !s.deletedAt && !s.demo);
-      const shouldAskExamDate =
-        priorRealSessions.length === 0 &&
-        !settings?.examDate &&
-        !snap.meta?.firstSessionExamPromptShown;
-
-      if (shouldAskExamDate) {
-        const nowForPrompt = new Date();
-        const calToday = getCalendarDayKey(nowForPrompt);
-        const studyToday = getDayKey(nowForPrompt, dayStartHour);
-        store
-          .putMeta({ firstSessionExamPromptShown: true, examPromptDayKey: studyToday })
-          .catch(() => {});
-
-        const examBox = document.createElement('div');
-        examBox.className = 'reflect-exam-prompt';
-        const examLbl = document.createElement('span');
-        examLbl.className = 'field-label';
-        examLbl.textContent = '試験日はいつごろ？';
-        const examChips = createChipGroup([
-          createChip({
-            label: '1か月後',
-            onClick: async () => {
-              await store.putSettings({ examDate: addDays(calToday, 30) });
-              examBox.remove();
-            },
-          }),
-          createChip({
-            label: '3か月後',
-            onClick: async () => {
-              await store.putSettings({ examDate: addDays(calToday, 90) });
-              examBox.remove();
-            },
-          }),
-          createChip({
-            label: '未定',
-            onClick: () => {
-              examBox.remove();
-            },
-          }),
-        ]);
-        examBox.append(examLbl, examChips);
-        wrap.appendChild(examBox);
-      }
+      // Audit2 P1-3: Exam date question removed from first reflection sheet (moved to Today next-day 1-line link)
 
       if (!isTouchDevice()) {
         setTimeout(() => nextInput?.focus(), 60);
@@ -462,8 +438,8 @@ export function openReflectionSheet({
       foot.className = 'sheet-actions-col';
       foot.style.gap = '10px';
 
-      // P2-3: When < 1 minute, make "記録せず破棄" the primary button
-      if (isUnderOneMin && onDiscard) {
+      // P2-3 & Audit2 P1-3: When < 1 minute (and NOT first onboarding session), make "記録せず破棄" primary
+      if (preferDiscard && onDiscard) {
         const primaryDiscardBtn = document.createElement('button');
         primaryDiscardBtn.type = 'button';
         primaryDiscardBtn.className = 'btn btn-primary btn-lg pressable';
@@ -484,7 +460,7 @@ export function openReflectionSheet({
       ratingLabels.forEach((lbl, idx) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `rating-btn pressable${isUnderOneMin && onDiscard ? ' rating-btn--secondary' : ''}`;
+        btn.className = `rating-btn pressable${preferDiscard && onDiscard ? ' rating-btn--secondary' : ''}`;
         btn.textContent = lbl;
         btn.addEventListener('click', () => saveWithRating(idx + 1, close));
         saveButtons.push(btn);
@@ -503,7 +479,7 @@ export function openReflectionSheet({
       saveButtons.push(skipBtn);
       footerWrap.appendChild(skipBtn);
 
-      if (onDiscard && !isUnderOneMin) {
+      if (onDiscard && !preferDiscard) {
         const discardLink = document.createElement('button');
         discardLink.type = 'button';
         discardLink.className = 'text-link-btn text-link-btn--danger pressable';
@@ -635,10 +611,14 @@ export function renderSessionScreen(
   }
   const numericEstMin = estMinutes != null && Number(estMinutes) > 0 ? Number(estMinutes) : null;
 
-  // P2-2: Prev-position card (heading "前回ここまで" + position preferred, nextStep on line 2 if both;
-  // or "はじめての単元です" on first-time unit; NO status chip or meta line)
+  // P2-2 & Audit2 P1-2: First-time unit guides directly to the primary learning action
   const prevPos = sessionCtx.prevPosition?.trim() || null;
   const prevNext = sessionCtx.prevNextStep?.trim() || null;
+  const isFirstVisitUnit = sessionCtx.targetType === 'unit' && !prevPos && !prevNext;
+  const visualHrefForFirst =
+    sessionCtx.targetType === 'unit' && sessionCtx.unit
+      ? resolveVisualHrefForUnit(sessionCtx.unit.id, settings, pack)
+      : null;
   const contextBlock = document.createElement('div');
   contextBlock.className = 'session-context';
 
@@ -663,11 +643,12 @@ export function renderSessionScreen(
   } else if (sessionCtx.targetType === 'unit') {
     const firstNote = document.createElement('p');
     firstNote.className = 'session-first-unit-note';
-    firstNote.textContent = 'はじめての単元です';
+    firstNote.textContent = visualHrefForFirst ? 'まず動きで見る（3分）' : 'まず読む（解説）から';
     center.appendChild(firstNote);
   }
 
-  // P0-4a & P0-4b: Fixed-order outline buttons [解説] [図で見る] [5問解く] for unit sessions (omit missing / quiz:none)
+  // Audit2 P1-2 & P1-8: Unified order [動きで見る] → [読む（解説）] → [解く（クイズ）];
+  // on first visit, highlight ONLY the primary entry (visual if present, else guide) as filled button
   const rawSessionLinks = resolveSessionLinks({
     unit: sessionCtx.unit,
     task: sessionCtx.task,
@@ -693,22 +674,24 @@ export function renderSessionScreen(
   let links = rawSessionLinks;
   if (sessionCtx.targetType === 'unit' && sessionCtx.unit) {
     const ordered = [];
+    const visualHref = visualHrefForFirst;
+    if (visualHref) {
+      ordered.push({
+        type: 'visual',
+        label: '動きで見る',
+        href: appendNoteReturnParams(visualHref),
+        external: false,
+        isPrimary: isFirstVisitUnit,
+      });
+    }
     const guideLink = rawSessionLinks.find((l) => l.type === 'guide');
     if (guideLink) {
       ordered.push({
         type: 'guide',
-        label: '解説',
+        label: '読む（解説）',
         href: appendNoteReturnParams(guideLink.href),
         external: false,
-      });
-    }
-    const visualHref = resolveVisualHrefForUnit(sessionCtx.unit.id, settings, pack);
-    if (visualHref) {
-      ordered.push({
-        type: 'visual',
-        label: '図で見る',
-        href: appendNoteReturnParams(visualHref),
-        external: false,
+        isPrimary: isFirstVisitUnit && !visualHref,
       });
     }
     const effectiveLinks = resolveEffectiveLinks(settings?.links, pack);
@@ -724,9 +707,10 @@ export function renderSessionScreen(
         }
         ordered.push({
           type: 'quiz',
-          label: '5問解く',
+          label: '解く（クイズ）',
           href: qu.href,
           external: false,
+          isPrimary: false,
         });
       } catch {
         // ignore invalid base
@@ -745,7 +729,7 @@ export function renderSessionScreen(
       const safeHref = sanitizeAllowedHref(link.href);
       if (!safeHref) continue;
       const a = document.createElement('a');
-      a.className = 'session-link-btn pressable pressable-surface';
+      a.className = `session-link-btn pressable pressable-surface${link.isPrimary ? ' session-link-btn--primary' : ''}`;
       a.href = safeHref;
       if (link.external) {
         a.target = '_blank';

@@ -31,15 +31,17 @@ export function renderOnboardingScreen(
   h1.className = 'onboarding-title';
   h1.textContent = '今日やる1つ';
 
+  const lead = document.createElement('p');
+  lead.className = 'onboarding-lead';
+  lead.textContent = '基本情報技術者試験の55単元を、1日5分から順に進めます';
+
   const unitCard = document.createElement('div');
   unitCard.className = 'onboarding-unit-card';
   unitCard.dataset.expandOrigin = 'true';
 
   const unitMeta = document.createElement('div');
   unitMeta.className = 'onboarding-unit-meta';
-  unitMeta.textContent = firstUnit
-    ? `${firstUnit.subject === 'B' ? '科目B' : '科目A'} · 最初の単元`
-    : '最初のセッション';
+  unitMeta.textContent = firstUnit ? 'いちばん最初の単元' : '最初のセッション';
 
   const unitTitle = document.createElement('div');
   unitTitle.className = 'onboarding-unit-title';
@@ -96,7 +98,7 @@ export function renderOnboardingScreen(
   });
 
   subLinks.append(mapBtn, sep, sampleBtn);
-  card.append(kicker, h1, unitCard, subLinks);
+  card.append(kicker, h1, lead, unitCard, subLinks);
   root.appendChild(card);
 
   return {

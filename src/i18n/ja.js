@@ -343,7 +343,7 @@ export const strings = {
     detailHeading: 'クイズ結果',
     detailWrongNumbers: '未解消の誤答：{numbers}',
     detailSolveWrongBtn: '間違えた問題だけ解く（{count}問）',
-    detailVisualBtn: '図で見る',
+    detailVisualBtn: '動きで見る',
     detailSuggestRating: 'クイズからの目安：自己評価「{rating}」（{status}）',
     importTitle: 'クイズ結果を取り込む',
     importHint: 'クイズ結果画面の「つづくノートへ送る（コードをコピー）」で取得した TQR1: コードを貼り付けてください。データはこの端末内にのみ保存されます。',

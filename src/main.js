@@ -208,7 +208,7 @@ async function loadActivePack(settings) {
   return loadedPack;
 }
 
-async function startSession({ trackId, ref, prevPosition = null, expandRect = null }) {
+async function startSession({ trackId, ref, prevPosition = null, expandRect = null, fromOnboarding = false }) {
   const existing = store.getActiveSession();
   if (existing) {
     pendingExpandRect = expandRect || null;
@@ -228,6 +228,7 @@ async function startSession({ trackId, ref, prevPosition = null, expandRect = nu
     pausedAtMs: null,
     lastActivityAtMs: nowMs,
     prevPosition: prevPosition || null,
+    fromOnboarding: Boolean(fromOnboarding),
   };
   await store.setActiveSession(activeSession);
   pendingExpandRect = expandRect || null;
@@ -321,6 +322,7 @@ function renderRoute(route) {
             ? { type: 'unit', id: unit.id, packId: loadedPack?.packId || 'fe-sample', title: unit.title }
             : { type: 'minline', title: 'まずは5分だけ' },
           expandRect,
+          fromOnboarding: true,
         });
       },
       onChooseFromMap: async () => {

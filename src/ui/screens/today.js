@@ -40,6 +40,7 @@ import {
   computeTodaySections,
   computeTodayTotals,
   deferCarryoverItemsToPlan,
+  pickMoreActionTarget,
   pickNextAction,
   pickTodaysQuestion,
   removeCompletedTodayEntry,
@@ -1353,6 +1354,16 @@ export function renderTodayScreen(
   subline.addEventListener('click', () => onNavigate('/record'));
   container.appendChild(subline);
 
+  // Audit2 P1-3: Show 1-line exam date prompt on the day after the first session (instead of first reflection sheet)
+  if (!settings?.examDate && hasFinishedSession && meta?.firstSessionDayKey && meta.firstSessionDayKey < todayKey) {
+    const examLink = document.createElement('button');
+    examLink.type = 'button';
+    examLink.className = 'today-exam-prompt-link pressable';
+    examLink.textContent = '試験日を入れると残り日数が出ます ›';
+    examLink.addEventListener('click', () => onNavigate('/settings'));
+    container.appendChild(examLink);
+  }
+
   // 1. P1-1 Hero = "前回ここまで" Card (4 rows: reason / title / 前回ここまで / black CTA + 別のにする)
   if (!dayLog.lightMode) {
     const heroSec = document.createElement('section');
@@ -1405,13 +1416,16 @@ export function renderTodayScreen(
       moreBtn.className = 'btn btn-secondary pressable';
       moreBtn.textContent = 'もう1つやる';
       moreBtn.addEventListener('click', () => {
-        const fallbackUnit = pack?.units?.[0];
+        const target = pickMoreActionTarget({
+          nextAction,
+          pack,
+          unitProgress: snap.unitProgress || [],
+        });
         const rect = card.getBoundingClientRect();
         onStartSession({
-          trackId: 'exam',
-          ref: fallbackUnit
-            ? { type: 'unit', id: fallbackUnit.id, packId: pack.packId, title: fallbackUnit.title }
-            : { type: 'minline', id: 'minline', title: 'もう1つ進める' },
+          trackId: target.trackId,
+          ref: target.ref,
+          prevPosition: target.prevPosition,
           expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
         });
       });

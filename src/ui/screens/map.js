@@ -162,7 +162,7 @@ function createStartUnitButton({ unit, pack, onStartSession, closeSheet = null }
  * Usable2 D-1..D-4: Unit Detail reduced to 4 clean blocks:
  * 1. Single status line (omitting empty values)
  * 2. Single black CTA [▶ この単元で始める]
- * 3. Outline action links (max 3: [間違えたN問を解く or 5問解く] [図で見る] [解説]; omit quiz if quiz==='none')
+ * 3. Outline action links (max 3: [動きで見る] [読む（解説）] [解く（クイズ） / 間違えたN問を解く]; omit quiz if quiz==='none')
  * 4. Collapsed <details> "状態を手で変える" with 4-choice segmented + Undo toast
  */
 function createUnitDetailContent({
@@ -213,6 +213,14 @@ function createUnitDetailContent({
   statusLine.textContent = lineParts.join(' · ');
   wrap.appendChild(statusLine);
 
+  // Audit2 P1-4: Show "分かったこと：{keyPoint}" on unit detail sheet
+  if (unit?.keyPoint) {
+    const kpEl = document.createElement('p');
+    kpEl.className = 'unit-detail-keypoint';
+    kpEl.textContent = `分かったこと：${unit.keyPoint}`;
+    wrap.appendChild(kpEl);
+  }
+
   // Block 2: Sole black primary CTA (when rendered inline on desktop split pane)
   if (includeStartButton) {
     wrap.appendChild(
@@ -225,13 +233,26 @@ function createUnitDetailContent({
     );
   }
 
-  // Block 3: Outline buttons (max 3 main actions: quiz OR retry-wrong, visual, guide; omit missing)
+  // Audit2 P1-2 & P1-8: Unified order [動きで見る] → [読む（解説）] → [解く（クイズ） / 間違えたN問を解く]
   const linksSettings = settings?.links || {};
   const effectiveLinks = resolveEffectiveLinks(linksSettings, pack);
   const actionLinks = [];
 
+  const visualHref = resolveVisualHrefForUnit(unit.id, settings, pack);
+  if (visualHref) {
+    actionLinks.push({ type: 'visual', label: '動きで見る', href: withNoteBack(visualHref) });
+  }
+
+  const guideUnitLink = (unit.links || []).find((l) => l.type === 'guide');
+  if (guideUnitLink) {
+    const gHref = resolveLinkHref(guideUnitLink.href, linksSettings, pack);
+    if (gHref) {
+      actionLinks.push({ type: 'guide', label: '読む（解説）', href: withNoteBack(gHref) });
+    }
+  }
+
   // D-2 & D-3: Omit quiz button completely when unit.quiz === 'none'.
-  // When wrongCount > 0 with retryable fe-site IDs, REPLACE [5問解く] with [間違えたN問を解く].
+  // When wrongCount > 0 with retryable fe-site IDs, REPLACE [解く（クイズ）] with [間違えたN問を解く].
   if (unit.quiz !== 'none') {
     let addedWrongRetry = false;
     if (wrongCount > 0) {
@@ -258,24 +279,11 @@ function createUnitDetailContent({
           if (typeof window !== 'undefined' && /^https?:|^file:/.test(window.location.href)) {
             qu.searchParams.set('back', window.location.href);
           }
-          actionLinks.push({ type: 'quiz', label: '5問解く', href: qu.href });
+          actionLinks.push({ type: 'quiz', label: '解く（クイズ）', href: qu.href });
         } catch {
           // ignore
         }
       }
-    }
-  }
-
-  const visualHref = resolveVisualHrefForUnit(unit.id, settings, pack);
-  if (visualHref) {
-    actionLinks.push({ type: 'visual', label: '図で見る', href: withNoteBack(visualHref) });
-  }
-
-  const guideUnitLink = (unit.links || []).find((l) => l.type === 'guide');
-  if (guideUnitLink) {
-    const gHref = resolveLinkHref(guideUnitLink.href, linksSettings, pack);
-    if (gHref) {
-      actionLinks.push({ type: 'guide', label: '解説', href: withNoteBack(gHref) });
     }
   }
 
