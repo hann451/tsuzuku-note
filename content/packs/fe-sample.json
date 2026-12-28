@@ -189,12 +189,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第1章 基礎理論を開く（単元の解説なし）",
+          "label": "解説（第1章 基礎理論）",
           "href": "{guideBase}#fe-a-0104"
         },
         {
           "type": "quiz",
-          "label": "第1章（基礎理論）全体から出題",
+          "label": "出題（情報量・符号化・誤り検出）",
           "href": "{quizBase}?unit=fe-a-0104"
         }
       ],
@@ -321,12 +321,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第2章 コンピュータシステムを開く（単元の解説なし）",
+          "label": "解説（第2章 コンピュータシステム）",
           "href": "{guideBase}#fe-a-2001"
         },
         {
           "type": "quiz",
-          "label": "第2章（コンピュータシステム）全体から出題",
+          "label": "出題（論理回路と組込みの基礎）",
           "href": "{quizBase}?unit=fe-a-2001"
         }
       ],
@@ -431,12 +431,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第2章 コンピュータシステムを開く（単元の解説なし）",
+          "label": "解説（第2章 コンピュータシステム）",
           "href": "{guideBase}#fe-a-2003"
         },
         {
           "type": "quiz",
-          "label": "第2章（コンピュータシステム）全体から出題",
+          "label": "出題（ファイル管理・ミドルウェア・OSS）",
           "href": "{quizBase}?unit=fe-a-2003"
         }
       ],
@@ -453,12 +453,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第1章 基礎理論を開く（単元の解説なし）",
+          "label": "解説（第1章 基礎理論）",
           "href": "{guideBase}#fe-a-2004"
         },
         {
           "type": "quiz",
-          "label": "第1章（基礎理論）全体から出題",
+          "label": "出題（プログラム言語と言語処理系）",
           "href": "{quizBase}?unit=fe-a-2004"
         }
       ],
@@ -739,12 +739,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第1章 基礎理論を開く（単元の解説なし）",
+          "label": "解説（第1章 基礎理論）",
           "href": "{guideBase}#fe-a-2007"
         },
         {
           "type": "quiz",
-          "label": "第1章（基礎理論）全体から出題",
+          "label": "出題（状態遷移・形式言語・制御の基礎）",
           "href": "{quizBase}?unit=fe-a-2007"
         }
       ],
@@ -761,12 +761,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第2章 コンピュータシステムを開く（単元の解説なし）",
+          "label": "解説（第2章 コンピュータシステム）",
           "href": "{guideBase}#fe-a-2008"
         },
         {
           "type": "quiz",
-          "label": "第2章（コンピュータシステム）全体から出題",
+          "label": "出題（ユーザインタフェースとマルチメディア）",
           "href": "{quizBase}?unit=fe-a-2008"
         }
       ],
@@ -783,12 +783,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "科目B アルゴリズムとセキュリティを開く（単元の解説なし）",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
           "href": "{guideBase}#fe-b-2002"
         },
         {
           "type": "quiz",
-          "label": "科目B（アルゴリズムとセキュリティ）全体から出題",
+          "label": "出題（数値計算とビット操作の処理）",
           "href": "{quizBase}?unit=fe-b-2002"
         }
       ],
@@ -805,12 +805,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-0801"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（開発工程・要件定義・設計）",
           "href": "{quizBase}?unit=fe-a-0801"
         }
       ],
@@ -827,12 +827,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "関連解説（第6章 マネジメント・ストラテジ）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-2009"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（テストとレビュー）",
           "href": "{quizBase}?unit=fe-a-2009"
         }
       ],
@@ -849,12 +849,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第6章 マネジメント・ストラテジを開く（単元の解説なし）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-2010"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（開発手法と構成管理）",
           "href": "{quizBase}?unit=fe-a-2010"
         }
       ],
@@ -871,12 +871,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "科目B アルゴリズムとセキュリティを開く（単元の解説なし）",
+          "label": "解説（科目B アルゴリズムとセキュリティ）",
           "href": "{guideBase}#fe-b-0106"
         },
         {
           "type": "quiz",
-          "label": "科目B（アルゴリズムとセキュリティ）全体から出題",
+          "label": "出題（クラスとオブジェクトの扱い）",
           "href": "{quizBase}?unit=fe-b-0106"
         }
       ],
@@ -1047,12 +1047,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第6章 マネジメント・ストラテジを開く（単元の解説なし）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-1003"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（内部統制とITガバナンス）",
           "href": "{quizBase}?unit=fe-a-1003"
         }
       ],
@@ -1091,12 +1091,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第6章 マネジメント・ストラテジを開く（単元の解説なし）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-1302"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（システム企画と調達）",
           "href": "{quizBase}?unit=fe-a-1302"
         }
       ],
@@ -1179,12 +1179,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第6章 マネジメント・ストラテジを開く（単元の解説なし）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-2013"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（企業活動と業務分析・意思決定）",
           "href": "{quizBase}?unit=fe-a-2013"
         }
       ],
@@ -1201,12 +1201,12 @@
       "links": [
         {
           "type": "guide",
-          "label": "第6章 マネジメント・ストラテジを開く（単元の解説なし）",
+          "label": "解説（第6章 マネジメント・ストラテジ）",
           "href": "{guideBase}#fe-a-1101"
         },
         {
           "type": "quiz",
-          "label": "第6章（マネジメント・ストラテジ）全体から出題",
+          "label": "出題（会計・財務と損益分岐点）",
           "href": "{quizBase}?unit=fe-a-1101"
         }
       ],
