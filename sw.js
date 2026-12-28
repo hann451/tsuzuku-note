@@ -9,8 +9,8 @@
  */
 
 // <sw-precache-start>
-const SHELL_CACHE = 'shell-789fcdc97c';
-const CONTENT_CACHE = 'content-16b05e89f4';
+const SHELL_CACHE = 'shell-2741353c91';
+const CONTENT_CACHE = 'content-54ad5c164e';
 
 const SHELL_ASSETS = [
   './',
@@ -28,11 +28,15 @@ const SHELL_ASSETS = [
   './src/domain/daykey.js',
   './src/domain/deadline-sync.js',
   './src/domain/demo.js',
+  './src/domain/estimate.js',
   './src/domain/export.js',
   './src/domain/id.js',
   './src/domain/markdown.js',
+  './src/domain/mastery.js',
+  './src/domain/phase.js',
   './src/domain/plan.js',
   './src/domain/quiz.js',
+  './src/domain/quizBridge.js',
   './src/domain/review.js',
   './src/domain/session.js',
   './src/domain/streak.js',

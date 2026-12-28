@@ -13,6 +13,13 @@ import {
 import { createId } from '../../domain/id.js';
 import { generateDailyMarkdown } from '../../domain/markdown.js';
 import {
+  computePassReadiness,
+  detectWeakUnits,
+  MAX_SCORE,
+  PASS_LINE_SCORE,
+} from '../../domain/estimate.js';
+import { computeStreakWithRestAllowance } from '../../domain/phase.js';
+import {
   computeMonthlyStudyDays,
   computeStreak,
   computeWeeklySummary,
@@ -464,7 +471,7 @@ export function renderRecordScreen(
   { store, pack, onRefresh }
 ) {
   const snap = store.snapshot();
-  const { sessions, tasks, dayLogs, activeSession = null, settings } = snap;
+  const { sessions, tasks, dayLogs, unitProgress = [], quizAttempts = [], activeSession = null, settings } = snap;
   const dayStartHour = settings?.dayStartHour ?? 4;
   const now = new Date();
   const todayKey = getDayKey(now, dayStartHour);
@@ -481,7 +488,23 @@ export function renderRecordScreen(
     weeklyTargetMin: settings?.weeklyTargetMin,
   });
   const streak = computeStreak({ sessions, dayLogs, todayKey });
+  const continuity = computeStreakWithRestAllowance({ sessions, dayLogs, todayKey });
   const monthDays = computeMonthlyStudyDays({ sessions, dayLogs, todayKey });
+  const deferredUnitIds = Array.isArray(settings?.deferredUnitIds) ? settings.deferredUnitIds : [];
+  const officialMocks = Array.isArray(snap.meta?.officialMocks) ? snap.meta.officialMocks : [];
+  const readiness = pack
+    ? computePassReadiness({
+        pack,
+        unitProgress,
+        quizAttempts,
+        officialMocks,
+        deferredUnitIds,
+        dayStartHour,
+      })
+    : null;
+  const weakUnits = pack
+    ? detectWeakUnits({ pack, unitProgress, quizAttempts, dayStartHour })
+    : [];
 
   // Cumulative monthly total minutes (never drops to 0 on a rest day)
   const monthPrefix = todayKey.slice(0, 7);
@@ -522,19 +545,21 @@ export function renderRecordScreen(
 
   const bigTotal = document.createElement('div');
   bigTotal.className = 'tabular record-hero-total';
-  bigTotal.textContent = `今月 ${monthDays}日・${monthTimeLabel}`;
+  bigTotal.textContent = `${continuity.weekLabel}・今月 ${monthDays}日（${monthTimeLabel}）`;
   heroCard.appendChild(bigTotal);
 
   const todayDisplayMin = totals.includesActive ? totals.totalMinWithActive : totals.totalMin;
   const subStats = document.createElement('p');
   subStats.className = 'record-hero-sub tabular';
   const todayLabel = totals.includesActive ? `今日 ${formatDurationJa(todayDisplayMin)}（計測中）` : `今日 ${formatDurationJa(todayDisplayMin)}`;
-  subStats.textContent = `${todayLabel} · 今週 ${formatDurationJa(weekly.totalMin)}`;
+  subStats.textContent = `${todayLabel} · 今週 ${formatDurationJa(weekly.totalMin)} · ${continuity.totalLabel}`;
   heroCard.appendChild(subStats);
 
-  // Footnote: streak (when >= 2 days) · exam countdown
+  // Footnote: streak with weekly 2-day rest allowance · exam countdown (never shows scary "0日")
   const footNotes = [];
-  if (streak.streakDays >= 2) {
+  if (continuity.streakWithRestDays >= 2) {
+    footNotes.push(`休み枠込みで ${continuity.streakWithRestDays}日継続`);
+  } else if (streak.streakDays >= 2) {
     footNotes.push(`連続 ${streak.streakDays}日`);
   }
   if (settings?.examDate) {
@@ -575,6 +600,112 @@ export function renderRecordScreen(
   }
 
   primaryCol.appendChild(heroCard);
+
+  // 1-b. Pass Readiness & Distance to 600-point Pass Line (claude-pass.out.md §3)
+  if (readiness) {
+    const passCard = document.createElement('section');
+    passCard.className = 'card pass-readiness-card';
+    passCard.setAttribute('aria-label', '到達度と合格ラインまでの距離');
+
+    const pTitle = document.createElement('h2');
+    pTitle.className = 't-headline';
+    pTitle.style.margin = '0 0 10px';
+    pTitle.textContent = '到達度と合格ライン（600点）';
+    passCard.appendChild(pTitle);
+
+    const buildScoreBar = (label, est) => {
+      const row = document.createElement('div');
+      row.className = 'pass-bar-block';
+      const head = document.createElement('div');
+      head.className = 'pass-bar-head tabular';
+      const lEl = document.createElement('strong');
+      lEl.textContent = label;
+      const vEl = document.createElement('span');
+      if (est.insufficientData) {
+        vEl.textContent = est.statusText || 'データが足りません';
+      } else if (est.primaryDisplay === 'official' && est.officialScoreRate != null) {
+        vEl.textContent = `公開模試 ${est.officialScoreRate}%（推定 ${est.score}±${est.margin}点）`;
+      } else {
+        vEl.textContent = `推定 ${est.score}点（${est.lower}〜${est.upper}）`;
+      }
+      head.append(lEl, vEl);
+      row.appendChild(head);
+
+      const track = document.createElement('div');
+      track.className = 'pass-bar-track';
+      const passLinePct = (PASS_LINE_SCORE / MAX_SCORE) * 100;
+      const lineMark = document.createElement('span');
+      lineMark.className = 'pass-bar-line';
+      lineMark.style.left = `${passLinePct}%`;
+      lineMark.title = '合格ライン 600点';
+      track.appendChild(lineMark);
+
+      if (!est.insufficientData) {
+        const range = document.createElement('span');
+        range.className = 'pass-bar-range';
+        const leftPct = (est.lower / MAX_SCORE) * 100;
+        const widthPct = Math.max(2, ((est.upper - est.lower) / MAX_SCORE) * 100);
+        range.style.left = `${leftPct}%`;
+        range.style.width = `${widthPct}%`;
+        track.appendChild(range);
+
+        const dot = document.createElement('span');
+        dot.className = 'pass-bar-point';
+        dot.style.left = `${(est.score / MAX_SCORE) * 100}%`;
+        track.appendChild(dot);
+      }
+      row.appendChild(track);
+
+      if (est.topImpactUnit && !est.insufficientData) {
+        const tip = document.createElement('p');
+        tip.className = 'pass-bar-tip t-footnote';
+        tip.textContent = est.topImpactUnit.tipText;
+        row.appendChild(tip);
+      }
+      return row;
+    };
+
+    passCard.append(
+      buildScoreBar('科目A', readiness.estimateA),
+      buildScoreBar('科目B', readiness.estimateB)
+    );
+
+    // 4-item Passing Readiness Checklist
+    const checkList = document.createElement('ul');
+    checkList.className = 'pass-check-list';
+    for (const item of readiness.items) {
+      const li = document.createElement('li');
+      li.className = `pass-check-item${item.met ? ' is-met' : ''}`;
+      li.textContent = `${item.met ? '✓' : '○'} ${item.label}`;
+      checkList.appendChild(li);
+    }
+    passCard.appendChild(checkList);
+
+    const promiseP = document.createElement('p');
+    promiseP.className = 'pass-promise-note t-footnote';
+    promiseP.textContent = readiness.message;
+    passCard.appendChild(promiseP);
+
+    if (weakUnits.length > 0) {
+      const weakHead = document.createElement('h3');
+      weakHead.className = 'pass-weak-head';
+      weakHead.textContent = `弱点（最大${weakUnits.length}単元）`;
+      passCard.appendChild(weakHead);
+
+      const weakUl = document.createElement('ul');
+      weakUl.className = 'pass-weak-list';
+      for (const w of weakUnits) {
+        const li = document.createElement('li');
+        li.className = 'pass-weak-item';
+        const acc = w.accuracy != null ? `（正答率 ${w.accuracy}%）` : '（要再訪）';
+        li.textContent = `${w.title}${acc} — 解説→解き直し→類題2問`;
+        weakUl.appendChild(li);
+      }
+      passCard.appendChild(weakUl);
+    }
+
+    primaryCol.appendChild(passCard);
+  }
 
   // 2. Heatmap Card (R-3: cells are buttons that switch selectedRecordDayKey)
   const hmCard = document.createElement('section');

@@ -8,7 +8,8 @@ import {
 import { clearDemoData, restoreDemoData, seedDemoIfNeeded } from './domain/demo.js';
 import { runDeadlineSync, shouldAutoSyncOnVisible } from './domain/deadline-sync.js';
 import { createId } from './domain/id.js';
-import { QUIZ_LOG_KEY, QUIZ_WRONG_KEY, syncQuizAttemptsFromSameOrigin } from './domain/quiz.js';
+import { QUIZ_LOG_KEY, QUIZ_WRONG_KEY } from './domain/quiz.js';
+import { syncAndBridgeQuizResults } from './domain/quizBridge.js';
 import { detectStaleSession } from './domain/session.js';
 import { createSwUpdateManager } from './domain/sw.js';
 import { t } from './i18n/ja.js';
@@ -440,6 +441,7 @@ function renderRoute(route) {
   } else if (route === '/plan') {
     screenHandle = renderPlanScreen(shell.main, {
       store,
+      pack: loadedPack,
       onStartSession: startSession,
       onRefresh: () => renderCurrentRoute(),
     });
@@ -538,7 +540,12 @@ function checkGlobalStaleSession() {
 async function syncExternalQuizLogs({ rerender = false, announce = true } = {}) {
   if (!loadedPack) return;
   try {
-    const res = await syncQuizAttemptsFromSameOrigin(store, loadedPack);
+    const snap = store.snapshot();
+    const dayStartHour = snap.settings?.dayStartHour ?? 4;
+    const res = await syncAndBridgeQuizResults(store, loadedPack, {
+      urlOrHash: window.location.href,
+      dayStartHour,
+    });
     if (res.added > 0) {
       await store.putMeta({
         lastQuizOpenedAt: null,
@@ -619,10 +626,13 @@ async function bootstrap() {
 
   await loadActivePack(settings);
 
-  // Sync same-origin quiz logs (read-only) before initial render
+  // Sync same-origin quiz logs & optional `#r=` hash results and bridge to unitProgress before initial render
   const initialSync = loadedPack
-    ? await syncQuizAttemptsFromSameOrigin(store, loadedPack).catch(() => ({ added: 0 }))
-    : { added: 0 };
+    ? await syncAndBridgeQuizResults(store, loadedPack, {
+        urlOrHash: window.location.href,
+        dayStartHour: settings?.dayStartHour ?? 4,
+      }).catch(() => ({ added: 0, updatedUnits: [] }))
+    : { added: 0, updatedUnits: [] };
 
   // Support explicit ?demo=1 preview URL; otherwise empty first launch shows P0-1 onboarding
   const urlParams = new URLSearchParams(window.location.search || '');

@@ -243,7 +243,11 @@ test('quiz: countQuizAttemptsOnDay respects 04:00 boundary and URL helpers gener
     visualHref,
     'https://hann451.github.io/fe-exam-site/anim/bubble-sort.html?from=note&unit=fe-a-0202'
   );
-  assert.equal(resolveVisualHrefForUnit('fe-a-1102', {}, samplePack), null);
+  assert.equal(
+    resolveVisualHrefForUnit('fe-a-1102', {}, samplePack),
+    'https://hann451.github.io/fe-exam-site/anim/ip-rights.html?from=note&unit=fe-a-1102'
+  );
+  assert.equal(resolveVisualHrefForUnit('fe-x-9999', {}, samplePack), null);
 });
 
 test('quiz: store exportAll / importAll preserves quizAttempts and clearQuizAttempts keeps unitProgress', async () => {

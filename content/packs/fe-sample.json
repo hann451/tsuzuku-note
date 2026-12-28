@@ -67,7 +67,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "1の桁の重みを足すと10進数、負は反転＋1"
+      "keyPoint": "1の桁の重みを足すと10進数、負は反転＋1",
+      "visualSlug": "radix",
+      "examWeight": 0.0278
     },
     {
       "id": "fe-a-0102",
@@ -90,7 +92,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "ANDは両方1、ORは片方1、XORは違うとき1"
+      "keyPoint": "ANDは両方1、ORは片方1、XORは違うとき1",
+      "visualSlug": "logic-set",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-0201",
@@ -113,7 +117,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "スタックは後入れ先出し、キューは先入れ先出し"
+      "keyPoint": "スタックは後入れ先出し、キューは先入れ先出し",
+      "visualSlug": "ds-basics",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-0202",
@@ -136,7 +142,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "隣を比べて並べ替え、2分探索は毎回半分に絞る"
+      "keyPoint": "隣を比べて並べ替え、2分探索は毎回半分に絞る",
+      "visualSlug": "bubble-sort",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-b-0101",
@@ -159,7 +167,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "命令を1行ずつ追い、変数表に書き出して確かめる"
+      "keyPoint": "命令を1行ずつ追い、変数表に書き出して確かめる",
+      "visualSlug": "pseudo-trace",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-0103",
@@ -182,7 +192,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "確率＝当たり÷全部、期待値＝金額×確率の合計"
+      "keyPoint": "確率＝当たり÷全部、期待値＝金額×確率の合計",
+      "visualSlug": "probability",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-0104",
@@ -205,7 +217,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "2を何回かけると種類数に届くか＝必要な桁数"
+      "keyPoint": "2を何回かけると種類数に届くか＝必要な桁数",
+      "visualSlug": "info-code",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-b-0102",
@@ -228,7 +242,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "擬似言語の配列は1始まり。末尾の境界に注意"
+      "keyPoint": "擬似言語の配列は1始まり。末尾の境界に注意",
+      "visualSlug": "array-scan",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-0301",
@@ -251,7 +267,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "パイプラインは段を重ねて速くする"
+      "keyPoint": "パイプラインは段を重ねて速くする",
+      "visualSlug": "pipeline",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-0302",
@@ -274,7 +292,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "近い置き場を先に探す。実効時間＝平均で計算"
+      "keyPoint": "近い置き場を先に探す。実効時間＝平均で計算",
+      "visualSlug": "cache",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-0303",
@@ -297,7 +317,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "USB・DMAなど入出力のつなぎ方と転送の特徴"
+      "keyPoint": "USB・DMAなど入出力のつなぎ方と転送の特徴",
+      "visualSlug": "io-interface",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-b-2001",
@@ -320,7 +342,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "呼ぶ＝材料を渡して頼む、戻る＝答えを持ち帰る"
+      "keyPoint": "呼ぶ＝材料を渡して頼む、戻る＝答えを持ち帰る",
+      "visualSlug": "call-stack",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-2001",
@@ -343,7 +367,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "ゲートは真理値表どおり。半加算器はXORとAND"
+      "keyPoint": "ゲートは真理値表どおり。半加算器はXORとAND",
+      "visualSlug": "logic-gate",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-2002",
@@ -366,7 +392,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "3層構成と、台数を増やすスケールアウトの計算"
+      "keyPoint": "3層構成と、台数を増やすスケールアウトの計算",
+      "visualSlug": "sys-config",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-0401",
@@ -389,7 +417,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "直列は掛け算、並列は1−(両方止まる確率)"
+      "keyPoint": "直列は掛け算、並列は1−(両方止まる確率)",
+      "visualSlug": "availability",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-b-0103",
@@ -412,7 +442,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "スタック・キューの出し入れと連結リストの矢印"
+      "keyPoint": "スタック・キューの出し入れと連結リストの矢印",
+      "visualSlug": "stack-queue-list",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-0402",
@@ -435,7 +467,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "FIFOは先入れ先出し、LRUは最も長く未使用を出す"
+      "keyPoint": "FIFOは先入れ先出し、LRUは最も長く未使用を出す",
+      "visualSlug": "os-memory",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-2003",
@@ -458,7 +492,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "絶対パスは/から、相対パスは現在地から。OSS条件"
+      "keyPoint": "絶対パスは/から、相対パスは現在地から。OSS条件",
+      "visualSlug": "file-path",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-2004",
@@ -481,7 +517,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "コンパイラは一括翻訳、インタプリタは1文ずつ実行"
+      "keyPoint": "コンパイラは一括翻訳、インタプリタは1文ずつ実行",
+      "visualSlug": "compiler",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-b-0104",
@@ -504,7 +542,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "再帰は停止条件が要る。木は先行・中間・後行で追う"
+      "keyPoint": "再帰は停止条件が要る。木は先行・中間・後行で追う",
+      "visualSlug": "recursion-tree",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-2005",
@@ -527,7 +567,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "SQLi・XSS・CSRFの攻撃と対策をペアで覚える"
+      "keyPoint": "SQLi・XSS・CSRFの攻撃と対策をペアで覚える",
+      "visualSlug": "threats",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-0701",
@@ -550,7 +592,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "暗号は相手の公開鍵、署名は自分の秘密鍵で付ける"
+      "keyPoint": "暗号は相手の公開鍵、署名は自分の秘密鍵で付ける",
+      "visualSlug": "crypto",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-0702",
@@ -573,7 +617,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "FW・WAF・DMZの役割と多要素認証の3要素"
+      "keyPoint": "FW・WAF・DMZの役割と多要素認証の3要素",
+      "visualSlug": "net-defense",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-b-0201",
@@ -596,7 +642,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "脆弱性は外部到達・深刻度・攻撃コードで優先づけ"
+      "keyPoint": "脆弱性は外部到達・深刻度・攻撃コードで優先づけ",
+      "visualSlug": "incident",
+      "examWeight": 0.0666
     },
     {
       "id": "fe-a-0501",
@@ -619,7 +667,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "第1は1マス1値、第2は部分、第3は推移従属を除く"
+      "keyPoint": "第1は1マス1値、第2は部分、第3は推移従属を除く",
+      "visualSlug": "normalize",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-0502",
@@ -642,7 +692,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "WHEREで行を絞り、集計後にHAVINGで選ぶ"
+      "keyPoint": "WHEREで行を絞り、集計後にHAVINGで選ぶ",
+      "visualSlug": "sql",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-2006",
@@ -665,7 +717,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "失敗はロールバック、障害は控え＋ログで進める"
+      "keyPoint": "失敗はロールバック、障害は控え＋ログで進める",
+      "visualSlug": "transaction",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-b-0105",
@@ -688,7 +742,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "線形探索は先頭から、2分探索は中央と比べ半分に"
+      "keyPoint": "線形探索は先頭から、2分探索は中央と比べ半分に",
+      "visualSlug": "search-sort",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-0601",
@@ -711,7 +767,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "送るとき荷札を重ね、TCPは3回のやりとりでつなぐ"
+      "keyPoint": "送るとき荷札を重ね、TCPは3回のやりとりでつなぐ",
+      "visualSlug": "tcpip",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-0602",
@@ -734,7 +792,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "サブネットは2のべき乗から先頭と末尾の2を引く"
+      "keyPoint": "サブネットは2のべき乗から先頭と末尾の2を引く",
+      "visualSlug": "subnet",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-b-0202",
@@ -757,7 +817,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "最小権限の原則、ソルト＋ストレッチング、多要素認証"
+      "keyPoint": "最小権限の原則、ソルト＋ストレッチング、多要素認証",
+      "visualSlug": "access-matrix",
+      "examWeight": 0.0667
     },
     {
       "id": "fe-a-2007",
@@ -780,7 +842,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "1文字ごとに矢印をたどり、二重丸で終われば受理"
+      "keyPoint": "1文字ごとに矢印をたどり、二重丸で終われば受理",
+      "visualSlug": "automaton",
+      "examWeight": 0.0277
     },
     {
       "id": "fe-a-2008",
@@ -803,7 +867,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "画像・音は1つ分のバイト数×個数で容量が出る"
+      "keyPoint": "画像・音は1つ分のバイト数×個数で容量が出る",
+      "visualSlug": "media-size",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-b-2002",
@@ -826,7 +892,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "ANDで抽出、ORで1に、XORで反転、左シフト2倍"
+      "keyPoint": "ANDで抽出、ORで1に、XORで反転、左シフト2倍",
+      "visualSlug": "bit-ops",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-0801",
@@ -849,7 +917,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "機能要件と非機能要件、弱結合・強凝集の設計"
+      "keyPoint": "機能要件と非機能要件、弱結合・強凝集の設計",
+      "visualSlug": "v-model",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-2009",
@@ -872,7 +942,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "同値分割は代表1つ、境界値分析は境目の両側を選ぶ"
+      "keyPoint": "同値分割は代表1つ、境界値分析は境目の両側を選ぶ",
+      "visualSlug": "test-design",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-a-2010",
@@ -895,7 +967,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "TDDは先にテストを書く。変更はベースラインで管理"
+      "keyPoint": "TDDは先にテストを書く。変更はベースラインで管理",
+      "visualSlug": "dev-method",
+      "examWeight": 0.0189
     },
     {
       "id": "fe-b-0106",
@@ -918,7 +992,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "代入で渡るのは実体の場所。メソッドは実体の型で決まる"
+      "keyPoint": "代入で渡るのは実体の場所。メソッドは実体の型で決まる",
+      "visualSlug": "object",
+      "examWeight": 0.1
     },
     {
       "id": "fe-a-0901",
@@ -941,7 +1017,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "WBSで作業を木の形に分解し、ガントチャートで管理"
+      "keyPoint": "WBSで作業を木の形に分解し、ガントチャートで管理",
+      "visualSlug": "wbs",
+      "examWeight": 0.0174
     },
     {
       "id": "fe-a-0902",
@@ -964,7 +1042,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "一番長い道がクリティカルパス。全体の日数を決める"
+      "keyPoint": "一番長い道がクリティカルパス。全体の日数を決める",
+      "visualSlug": "critical-path",
+      "examWeight": 0.0256
     },
     {
       "id": "fe-a-0903",
@@ -987,7 +1067,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "EVMはEVから引く。マイナスなら遅れ・予算超過"
+      "keyPoint": "EVMはEVから引く。マイナスなら遅れ・予算超過",
+      "visualSlug": "evm",
+      "examWeight": 0.0174
     },
     {
       "id": "fe-b-2003",
@@ -1010,7 +1092,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "リスク値＝資産×脅威×脆弱性。回避・低減・移転・受容"
+      "keyPoint": "リスク値＝資産×脅威×脆弱性。回避・低減・移転・受容",
+      "visualSlug": "risk-response",
+      "examWeight": 0.0667
     },
     {
       "id": "fe-a-1001",
@@ -1033,7 +1117,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "SLAは品質の約束。停止時間＝時間×(1−稼働率)"
+      "keyPoint": "SLAは品質の約束。停止時間＝時間×(1−稼働率)",
+      "visualSlug": "itsm",
+      "examWeight": 0.0174
     },
     {
       "id": "fe-a-2011",
@@ -1056,7 +1142,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "インシデントは迅速復旧、問題管理は根本原因を除去"
+      "keyPoint": "インシデントは迅速復旧、問題管理は根本原因を除去",
+      "visualSlug": "backup",
+      "examWeight": 0.0174
     },
     {
       "id": "fe-a-1002",
@@ -1079,7 +1167,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "監査人は独立した立場で証拠により勧告、直さない"
+      "keyPoint": "監査人は独立した立場で証拠により勧告、直さない",
+      "visualSlug": "audit",
+      "examWeight": 0.0174
     },
     {
       "id": "fe-a-1003",
@@ -1102,7 +1192,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "職務分掌で不正を防ぎ、経営陣がITガバナンスを担う"
+      "keyPoint": "職務分掌で不正を防ぎ、経営陣がITガバナンスを担う",
+      "visualSlug": "internal-control",
+      "examWeight": 0.0174
     },
     {
       "id": "fe-a-1301",
@@ -1125,7 +1217,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "SaaS/PaaS/IaaSの違いとERPの統合管理"
+      "keyPoint": "SaaS/PaaS/IaaSの違いとERPの統合管理",
+      "visualSlug": "bpr",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-1302",
@@ -1148,7 +1242,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "RFIで情報収集、RFPで提案依頼し重み付けで評価"
+      "keyPoint": "RFIで情報収集、RFPで提案依頼し重み付けで評価",
+      "visualSlug": "procurement",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-1201",
@@ -1171,7 +1267,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "PPMは伸び×シェア、SWOTは内部×外部で4区分"
+      "keyPoint": "PPMは伸び×シェア、SWOTは内部×外部で4区分",
+      "visualSlug": "ppm-swot",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-2012",
@@ -1194,7 +1292,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "4P（製品・価格・流通・販促）と製品ライフサイクル"
+      "keyPoint": "4P（製品・価格・流通・販促）と製品ライフサイクル",
+      "visualSlug": "marketing",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-1202",
@@ -1217,7 +1317,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "SCMで供給連鎖を最適化、エッジで発生源の近くで処理"
+      "keyPoint": "SCMで供給連鎖を最適化、エッジで発生源の近くで処理",
+      "visualSlug": "tech-strategy",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-2013",
@@ -1240,7 +1342,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "ABC分析は累計で3群、意思決定は期待値最大を選ぶ"
+      "keyPoint": "ABC分析は累計で3群、意思決定は期待値最大を選ぶ",
+      "visualSlug": "decision",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-1101",
@@ -1263,7 +1367,9 @@
         }
       ],
       "quiz": "none",
-      "keyPoint": "損益分岐点＝固定費÷(1−変動費率)で利益0の売上"
+      "keyPoint": "損益分岐点＝固定費÷(1−変動費率)で利益0の売上",
+      "visualSlug": "breakeven",
+      "examWeight": 0.0311
     },
     {
       "id": "fe-a-1102",
@@ -1286,7 +1392,9 @@
         }
       ],
       "quiz": "full",
-      "keyPoint": "著作権は創作時に発生。アルゴリズムや言語は対象外"
+      "keyPoint": "著作権は創作時に発生。アルゴリズムや言語は対象外",
+      "visualSlug": "ip-rights",
+      "examWeight": 0.0211
     },
     {
       "id": "fe-a-2014",
@@ -1309,7 +1417,9 @@
         }
       ],
       "quiz": "partial",
-      "keyPoint": "営業秘密の3要件、不正アクセス禁止、派遣と請負の違い"
+      "keyPoint": "営業秘密の3要件、不正アクセス禁止、派遣と請負の違い",
+      "visualSlug": "it-laws",
+      "examWeight": 0.0211
     }
   ]
 }

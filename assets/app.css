@@ -5040,6 +5040,212 @@ dialog.alert-dialog::backdrop {
   color: var(--ink-2);
 }
 
+/* Pass Roadmap: Today's 1-Move, Readiness Bar, Weak Units, Pace Forecast */
+.one-move-card {
+  gap: 12px;
+}
+
+.one-move-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.one-move-title {
+  margin: 0;
+}
+
+.one-move-gap-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.one-move-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.one-move-step {
+  padding: 8px 10px;
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+
+.one-move-step.is-first {
+  border-color: var(--line-strong);
+}
+
+.one-move-step-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.one-move-step-label {
+  font-size: var(--text-subhead);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.one-move-step-min {
+  font-size: var(--text-footnote);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.one-move-min-note {
+  margin: 4px 0 0;
+  font-size: var(--text-caption);
+  color: var(--ink-2);
+}
+
+.one-move-foot,
+.one-move-tomorrow {
+  margin: 0;
+  font-size: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.habit-prompt-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: var(--s-3);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.habit-prompt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pass-readiness-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pass-bar-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pass-bar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--text-footnote);
+  color: var(--ink-2);
+}
+
+.pass-bar-track {
+  position: relative;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.pass-bar-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ink);
+  z-index: 2;
+}
+
+.pass-bar-range {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 999px;
+  background: var(--ink-3);
+  opacity: 0.35;
+}
+
+.pass-bar-point {
+  position: absolute;
+  top: 2px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 50%;
+  background: var(--ink);
+  z-index: 3;
+}
+
+.pass-bar-tip {
+  margin: 0;
+  color: var(--ink-2);
+}
+
+.pass-check-list,
+.pass-weak-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pass-check-item {
+  font-size: var(--text-footnote);
+  color: var(--ink-2);
+}
+
+.pass-check-item.is-met {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.pass-promise-note {
+  margin: 0;
+  color: var(--ink-3);
+}
+
+.pass-weak-head {
+  margin: 4px 0 0;
+  font-size: var(--text-footnote);
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.pass-weak-item {
+  font-size: var(--text-footnote);
+  color: var(--ink);
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+}
+
+.pace-forecast-card {
+  margin-bottom: var(--s-3);
+  padding: 10px 14px;
+}
+
 .settings-private-links-block {
   padding-top: 12px;
   border-top: 1px solid var(--line);

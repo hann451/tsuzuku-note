@@ -57,6 +57,33 @@ export const FE_SITE_Q_UNIT_MAP = {
   105: 'fe-b-0104',
   106: 'fe-b-0105', 107: 'fe-b-0105', 108: 'fe-b-0105',
   109: 'fe-b-0201', 110: 'fe-b-0201',
+  111: 'fe-a-0104', 112: 'fe-a-0104',
+  113: 'fe-a-2001', 114: 'fe-a-2001',
+  115: 'fe-a-2003', 116: 'fe-a-2003',
+  117: 'fe-a-2004', 118: 'fe-a-2004',
+  119: 'fe-a-2007', 120: 'fe-a-2007',
+  121: 'fe-a-2008', 122: 'fe-a-2008',
+  123: 'fe-b-2002', 124: 'fe-b-2002',
+  125: 'fe-a-0801', 126: 'fe-a-0801',
+  127: 'fe-a-2009', 128: 'fe-a-2009',
+  129: 'fe-a-2010', 130: 'fe-a-2010',
+  131: 'fe-b-0106', 132: 'fe-b-0106',
+  133: 'fe-a-1003', 134: 'fe-a-1003',
+  135: 'fe-a-1302', 136: 'fe-a-1302',
+  137: 'fe-a-2013', 138: 'fe-a-2013',
+  139: 'fe-a-1101', 140: 'fe-a-1101',
+  141: 'fe-b-2001', 142: 'fe-b-2001', 143: 'fe-b-2001',
+  144: 'fe-a-2002', 145: 'fe-a-2002', 146: 'fe-a-2002',
+  147: 'fe-a-1202', 148: 'fe-a-1202', 149: 'fe-a-1202',
+  150: 'fe-a-2012', 151: 'fe-a-2012', 152: 'fe-a-2012',
+  153: 'fe-b-0202', 154: 'fe-b-0202', 155: 'fe-b-0202',
+  156: 'fe-b-2003', 157: 'fe-b-2003', 158: 'fe-b-2003',
+  159: 'fe-a-0201', 160: 'fe-a-0201',
+  161: 'fe-a-0903', 162: 'fe-a-0903',
+  163: 'fe-a-1001', 164: 'fe-a-2011',
+  165: 'fe-a-1002', 166: 'fe-a-1102',
+  167: 'fe-a-2014', 168: 'fe-a-2014',
+  169: 'fe-b-0201', 170: 'fe-b-0201',
 };
 
 /**
@@ -744,6 +771,26 @@ export function resolveVisualHrefForUnit(unitId, settings = {}, pack = null) {
         return sanitizeHttpsHref(url.href);
       } catch {
         return safe;
+      }
+    }
+  }
+  if (unit && typeof unit.visualSlug === 'string' && unit.visualSlug.trim()) {
+    const slug = unit.visualSlug.trim();
+    const animBase = sanitizeHttpsHref(pack?.defaultLinks?.animBase);
+    if (animBase) {
+      const trimmed = animBase.replace(/\/+$/, '');
+      return sanitizeHttpsHref(`${trimmed}/${slug}.html?from=note&unit=${encodeURIComponent(unitId)}`);
+    }
+    const effective = resolveEffectiveLinks(settings?.links, pack);
+    const guideBase = sanitizeHttpsHref(effective.guideBase);
+    if (guideBase) {
+      try {
+        const url = new URL(`anim/${slug}.html`, guideBase);
+        url.searchParams.set('from', 'note');
+        url.searchParams.set('unit', unitId);
+        return sanitizeHttpsHref(url.href);
+      } catch {
+        // fall through
       }
     }
   }

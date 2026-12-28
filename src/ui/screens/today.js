@@ -23,6 +23,12 @@ import { formatDueTimeForTask } from '../../domain/deadline-sync.js';
 import { createId } from '../../domain/id.js';
 import { prepareExportPackage, runPreparedExport } from '../../domain/export.js';
 import {
+  computeDailyScoreDelta,
+} from '../../domain/estimate.js';
+import {
+  computeTodayOneMove,
+} from '../../domain/phase.js';
+import {
   countQuizAttemptsOnDay,
   MIN_LINE_QUIZ_THRESHOLD,
   resolveVisualHrefForUnit,
@@ -1314,7 +1320,26 @@ export function renderTodayScreen(
   header.append(headerTitleWrap, addBtn);
   container.appendChild(header);
 
-  // P1-9 Subline: "今日 {duration}" FIRST (even at 0分), then optional exam countdown
+  // Pass roadmap: daily computed 1-move card + anti-laziness continuity metrics
+  const deferredUnitIds = Array.isArray(settings?.deferredUnitIds) ? settings.deferredUnitIds : [];
+  const oneMove = pack
+    ? computeTodayOneMove({
+        pack,
+        unitProgress,
+        quizAttempts,
+        sessions,
+        dayLogs,
+        settings,
+        todayKey,
+        dayStartHour,
+        deferredUnitIds,
+      })
+    : null;
+  const dailyScoreDelta = pack
+    ? computeDailyScoreDelta({ pack, quizAttempts, todayKey, dayStartHour })
+    : { delta: 0, label: null };
+
+  // P1-9 Subline: "今日 {duration}" · "今週 X/7日" · optional exam countdown
   const subline = document.createElement('button');
   subline.type = 'button';
   subline.className = 'today-subline pressable';
@@ -1346,6 +1371,12 @@ export function renderTodayScreen(
   }
 
   subline.appendChild(totalSpan);
+  if (oneMove?.continuity) {
+    const weekSpan = document.createElement('span');
+    weekSpan.className = 'today-subline-week tabular';
+    weekSpan.textContent = ` · ${oneMove.continuity.weekLabel}`;
+    subline.appendChild(weekSpan);
+  }
   if (examCountdownText) {
     const cdSpan = document.createElement('span');
     cdSpan.textContent = ` · ${examCountdownText}`;
@@ -1353,6 +1384,37 @@ export function renderTodayScreen(
   }
   subline.addEventListener('click', () => onNavigate('/record'));
   container.appendChild(subline);
+
+  // One-time 3rd-day habit prompt ("いつやることが多いですか") — dismissible, never nagging
+  if (
+    oneMove?.continuity?.showThirdDayPrompt &&
+    !meta?.thirdDayHabitDismissed &&
+    !settings?.preferredStudySlot
+  ) {
+    const habitBar = document.createElement('div');
+    habitBar.className = 'habit-prompt-bar';
+    const habitQ = document.createElement('span');
+    habitQ.className = 't-footnote';
+    habitQ.textContent = '3日目です。いつやることが多いですか？（任意）';
+    const habitBtns = document.createElement('div');
+    habitBtns.className = 'habit-prompt-chips';
+    for (const slot of ['朝', '昼', '夜', '答えない']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-secondary btn-sm pressable';
+      b.textContent = slot;
+      b.addEventListener('click', async () => {
+        if (slot !== '答えない') {
+          await store.putSettings({ preferredStudySlot: slot });
+        }
+        await store.putMeta({ thirdDayHabitDismissed: true });
+        habitBar.remove();
+      });
+      habitBtns.appendChild(b);
+    }
+    habitBar.append(habitQ, habitBtns);
+    container.appendChild(habitBar);
+  }
 
   // Audit2 P1-3: Show 1-line exam date prompt on the day after the first session (instead of first reflection sheet)
   if (!settings?.examDate && hasFinishedSession && meta?.firstSessionDayKey && meta.firstSessionDayKey < todayKey) {
@@ -1364,8 +1426,161 @@ export function renderTodayScreen(
     container.appendChild(examLink);
   }
 
-  // 1. P1-1 Hero = "前回ここまで" Card (4 rows: reason / title / 前回ここまで / black CTA + 別のにする)
-  if (!dayLog.lightMode) {
+  // 1. Hero Card: When exam pack is loaded, render the unified "今日の1手" card (1 primary CTA on 390px)
+  // If an active session is running, show quick-return banner above it.
+  if (!dayLog.lightMode && oneMove && oneMove.steps.length > 0) {
+    const heroSec = document.createElement('section');
+    heroSec.className = 'section-block today-hero-wrap';
+    heroSec.setAttribute('aria-label', '今日の1手');
+
+    const card = document.createElement('article');
+    card.className = 'hero-next-card one-move-card';
+
+    // Top kicker: phase label + total minutes
+    const headRow = document.createElement('div');
+    headRow.className = 'one-move-head';
+    const titleEl = document.createElement('h2');
+    titleEl.className = 'hero-next-title one-move-title';
+    titleEl.textContent = `今日の1手（約${oneMove.totalMinutes}分）`;
+    const phaseBadge = document.createElement('span');
+    phaseBadge.className = 'badge badge--outline tabular';
+    phaseBadge.textContent = oneMove.phase.label;
+    headRow.append(titleEl, phaseBadge);
+    card.appendChild(headRow);
+
+    // Return-after-absence 1-line calm greeting (3+ days: no red, no backlog count)
+    if (oneMove.gap.message) {
+      const gapLine = document.createElement('div');
+      gapLine.className = 'one-move-gap-row';
+      const gapText = document.createElement('span');
+      gapText.className = 't-footnote';
+      gapText.textContent = oneMove.gap.message;
+      gapLine.appendChild(gapText);
+      if (oneMove.gap.offerReplan && oneMove.replanSuggestion.length > 0) {
+        const replanBtn = document.createElement('button');
+        replanBtn.type = 'button';
+        replanBtn.className = 'text-link-btn pressable';
+        replanBtn.textContent = '計画を引き直す ›';
+        replanBtn.addEventListener('click', () => {
+          openSheet({
+            title: '計画を引き直す',
+            content: ({ close }) => {
+              const col = document.createElement('div');
+              col.className = 'sheet-actions-col';
+              col.style.gap = '12px';
+              const intro = document.createElement('p');
+              intro.className = 't-footnote';
+              intro.textContent =
+                '出題の重みが小さい単元を後回しにすると、無理なく間に合わせられます（いつでも戻せます）。';
+              col.appendChild(intro);
+              const ul = document.createElement('ul');
+              ul.className = 'row-list';
+              for (const u of oneMove.replanSuggestion) {
+                const li = document.createElement('li');
+                li.className = 'carryover-sheet-item';
+                li.textContent = u.title;
+                ul.appendChild(li);
+              }
+              col.appendChild(ul);
+              const applyBtn = document.createElement('button');
+              applyBtn.type = 'button';
+              applyBtn.className = 'btn btn-primary btn-lg pressable';
+              applyBtn.textContent = `${oneMove.replanSuggestion.length}単元を後回しにする`;
+              applyBtn.addEventListener('click', async () => {
+                const nextDeferred = Array.from(
+                  new Set([...deferredUnitIds, ...oneMove.replanSuggestion.map((u) => u.id)])
+                );
+                await store.putSettings({ deferredUnitIds: nextDeferred });
+                close('replanned');
+                showToast(`${oneMove.replanSuggestion.length}単元を後回しにしました`);
+                onRefresh();
+              });
+              col.appendChild(applyBtn);
+              return col;
+            },
+          });
+        });
+        gapLine.appendChild(replanBtn);
+      }
+      card.appendChild(gapLine);
+    }
+
+    // Steps list (max 3 ~5min chunks)
+    const stepList = document.createElement('ol');
+    stepList.className = 'one-move-steps';
+    oneMove.steps.forEach((st, idx) => {
+      const li = document.createElement('li');
+      li.className = `one-move-step${idx === 0 ? ' is-first' : ''}`;
+      const mainLine = document.createElement('div');
+      mainLine.className = 'one-move-step-row';
+      const lbl = document.createElement('span');
+      lbl.className = 'one-move-step-label';
+      lbl.textContent = `${idx + 1}. ${st.label}`;
+      const min = document.createElement('span');
+      min.className = 'one-move-step-min tabular';
+      min.textContent = `${st.minutes}分`;
+      mainLine.append(lbl, min);
+      li.appendChild(mainLine);
+      if (idx === 0 && st.isMinLine) {
+        const hint = document.createElement('p');
+        hint.className = 'one-move-min-note';
+        hint.textContent = `↑ ${oneMove.minLineHint}`;
+        li.appendChild(hint);
+      }
+      stepList.appendChild(li);
+    });
+    card.appendChild(stepList);
+
+    // Single primary CTA button [▶ はじめる]
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'btn btn-primary btn-lg pressable hero-next-cta';
+    startBtn.textContent = activeSession ? '▶ 計測中の学習に戻る' : '▶ はじめる';
+    startBtn.addEventListener('click', () => {
+      if (activeSession) {
+        onNavigate('/session');
+        return;
+      }
+      const rect = card.getBoundingClientRect();
+      const first = oneMove.primaryStep;
+      const targetUnit =
+        (first?.unitId && pack.units.find((u) => u.id === first.unitId)) ||
+        oneMove.activeUnit ||
+        pack.units[0] ||
+        null;
+      onStartSession({
+        trackId: 'exam',
+        ref: targetUnit
+          ? { type: 'unit', id: targetUnit.id, packId: pack.packId, title: targetUnit.title }
+          : { type: 'minline', id: 'minline', title: first?.label || '今日の1手' },
+        prevPosition: null,
+        expandRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+      });
+    });
+    card.appendChild(startBtn);
+
+    // Footer: Tomorrow preview + positive score delta (only when increased) + cumulative days
+    const footParts = [];
+    if (dailyScoreDelta.label) footParts.push(dailyScoreDelta.label);
+    if (oneMove.continuity.totalStudyDays > 0) {
+      footParts.push(oneMove.continuity.totalLabel);
+    }
+    if (footParts.length > 0) {
+      const statLine = document.createElement('p');
+      statLine.className = 'one-move-foot tabular';
+      statLine.textContent = footParts.join(' · ');
+      card.appendChild(statLine);
+    }
+    if (oneMove.tomorrowPreview) {
+      const tomEl = document.createElement('p');
+      tomEl.className = 'one-move-tomorrow';
+      tomEl.textContent = oneMove.tomorrowPreview;
+      card.appendChild(tomEl);
+    }
+
+    heroSec.appendChild(card);
+    container.appendChild(heroSec);
+  } else if (!dayLog.lightMode) {
     const heroSec = document.createElement('section');
     heroSec.className = 'section-block today-hero-wrap';
     heroSec.setAttribute('aria-label', '次の一手');
@@ -1877,8 +2092,8 @@ export function renderTodayScreen(
       leftCol.appendChild(sec);
     }
 
-    // === SECTION 2: Exam / pack.tabLabel (Right Column Top on 820px+) ===
-    {
+    // === SECTION 2: Exam / pack.tabLabel — replaced by "今日の1手" hero above when pack is loaded; keep compact link row ===
+    if (!oneMove || oneMove.steps.length === 0) {
       const sec = document.createElement('section');
       sec.className = 'section-block';
       sec.dataset.section = 'exam';

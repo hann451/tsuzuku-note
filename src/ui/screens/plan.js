@@ -12,6 +12,7 @@ import {
   listResearchTasks,
   normalizeObsidianInput,
 } from '../../domain/plan.js';
+import { computePaceForecast } from '../../domain/phase.js';
 import { t } from '../../i18n/ja.js';
 import { createIcon, createTrackShape } from '../icon.js';
 import { createRow } from '../components/row.js';
@@ -405,10 +406,10 @@ function createTaskDetailContent({
  */
 export function renderPlanScreen(
   container,
-  { store, onStartSession, onRefresh }
+  { store, pack = null, onStartSession, onRefresh }
 ) {
   const snap = store.snapshot();
-  const { tasks, todos = [], settings } = snap;
+  const { tasks, todos = [], sessions = [], unitProgress = [], settings } = snap;
   // Deadlines (assignment dueOn, overdue/thisWeek grouping, daily pace) use calendar day
   const todayKey = getCalendarDayKey(new Date());
 
@@ -439,6 +440,27 @@ export function renderPlanScreen(
 
   header.append(h1, addBtn);
   container.appendChild(header);
+
+  // Pace forecast banner for exam pass roadmap (claude-pass.out.md §2)
+  if (pack && Array.isArray(pack.units) && pack.units.length > 0) {
+    const deferredUnitIds = Array.isArray(settings?.deferredUnitIds) ? settings.deferredUnitIds : [];
+    const forecast = computePaceForecast({
+      pack,
+      unitProgress,
+      sessions,
+      examDate: settings?.examDate || null,
+      todayKey,
+      deferredUnitIds,
+    });
+    const forecastCard = document.createElement('div');
+    forecastCard.className = 'card pace-forecast-card';
+    const fp = document.createElement('p');
+    fp.className = 't-footnote';
+    fp.style.margin = '0';
+    fp.textContent = forecast.message;
+    forecastCard.appendChild(fp);
+    container.appendChild(forecastCard);
+  }
 
   // Segmented control: [課題 | 研究]
   const segWrap = document.createElement('div');
