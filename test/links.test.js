@@ -639,3 +639,12 @@ test('LK-02: fe-sample.json unit link labels match ../fe-exam-site/unit-map.js c
     }
   }
 });
+
+// Regression (2026-12-30): units with questions must not carry quiz:"none"
+// (stale flag hid the 解く（クイズ） button on 15 units).
+test('no pack unit with quiz questions is marked quiz none', async () => {
+  const fs = await import('node:fs');
+  const pack = JSON.parse(fs.readFileSync(new URL('../content/packs/fe-sample.json', import.meta.url), 'utf8'));
+  const none = pack.units.filter((u) => u.quiz === 'none').map((u) => u.id);
+  assert.deepEqual(none, []);
+});

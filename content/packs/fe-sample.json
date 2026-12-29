@@ -224,7 +224,7 @@
           "href": "{quizBase}?unit=fe-a-0104"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "2を何回かけると種類数に届くか＝必要な桁数",
       "visualSlug": "info-code",
       "examWeight": 0.0277
@@ -374,7 +374,7 @@
           "href": "{quizBase}?unit=fe-a-2001"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "ゲートは真理値表どおり。半加算器はXORとAND",
       "visualSlug": "logic-gate",
       "examWeight": 0.0277
@@ -499,7 +499,7 @@
           "href": "{quizBase}?unit=fe-a-2003"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "絶対パスは/から、相対パスは現在地から。OSS条件",
       "visualSlug": "file-path",
       "examWeight": 0.0189
@@ -524,7 +524,7 @@
           "href": "{quizBase}?unit=fe-a-2004"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "コンパイラは一括翻訳、インタプリタは1文ずつ実行",
       "visualSlug": "compiler",
       "examWeight": 0.0189
@@ -849,7 +849,7 @@
           "href": "{quizBase}?unit=fe-a-2007"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "1文字ごとに矢印をたどり、二重丸で終われば受理",
       "visualSlug": "automaton",
       "examWeight": 0.0277
@@ -874,7 +874,7 @@
           "href": "{quizBase}?unit=fe-a-2008"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "画像・音は1つ分のバイト数×個数で容量が出る",
       "visualSlug": "media-size",
       "examWeight": 0.0189
@@ -899,7 +899,7 @@
           "href": "{quizBase}?unit=fe-b-2002"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "ANDで抽出、ORで1に、XORで反転、左シフト2倍",
       "visualSlug": "bit-ops",
       "examWeight": 0.1
@@ -924,7 +924,7 @@
           "href": "{quizBase}?unit=fe-a-0801"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "機能要件と非機能要件、弱結合・強凝集の設計",
       "visualSlug": "v-model",
       "examWeight": 0.0189
@@ -949,7 +949,7 @@
           "href": "{quizBase}?unit=fe-a-2009"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "同値分割は代表1つ、境界値分析は境目の両側を選ぶ",
       "visualSlug": "test-design",
       "examWeight": 0.0189
@@ -974,7 +974,7 @@
           "href": "{quizBase}?unit=fe-a-2010"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "TDDは先にテストを書く。変更はベースラインで管理",
       "visualSlug": "dev-method",
       "examWeight": 0.0189
@@ -999,7 +999,7 @@
           "href": "{quizBase}?unit=fe-b-0106"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "代入で渡るのは実体の場所。メソッドは実体の型で決まる",
       "visualSlug": "object",
       "examWeight": 0.1
@@ -1199,7 +1199,7 @@
           "href": "{quizBase}?unit=fe-a-1003"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "職務分掌で不正を防ぎ、経営陣がITガバナンスを担う",
       "visualSlug": "internal-control",
       "examWeight": 0.0174
@@ -1249,7 +1249,7 @@
           "href": "{quizBase}?unit=fe-a-1302"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "RFIで情報収集、RFPで提案依頼し重み付けで評価",
       "visualSlug": "procurement",
       "examWeight": 0.0211
@@ -1349,7 +1349,7 @@
           "href": "{quizBase}?unit=fe-a-2013"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "ABC分析は累計で3群、意思決定は期待値最大を選ぶ",
       "visualSlug": "decision",
       "examWeight": 0.0211
@@ -1374,7 +1374,7 @@
           "href": "{quizBase}?unit=fe-a-1101"
         }
       ],
-      "quiz": "none",
+      "quiz": "full",
       "keyPoint": "損益分岐点＝固定費÷(1−変動費率)で利益0の売上",
       "visualSlug": "breakeven",
       "examWeight": 0.0311
